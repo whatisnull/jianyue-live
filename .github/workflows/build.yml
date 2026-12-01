@@ -23,9 +23,18 @@ jobs:
           java-version: '17'
 
       # ubuntu-latest(24.04) 镜像已移除预装 Android SDK，cmdline-tools 不再自带，
-      # 这里用 setup-android 装上并设好 ANDROID_HOME / PATH
-      - name: 准备 Android SDK
-        uses: android-actions/setup-android@v3
+      # 这里手动装一份，并把 sdkmanager 放进 PATH
+      - name: 安装 Android cmdline-tools
+        run: |
+          SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          curl -fsSL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools
+          mv /tmp/cmdtools/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "安装完成：$(sdkmanager --version 2>/dev/null || echo unknown)"
 
       - name: 补齐 build-tools 34.0.0 / android-35
         run: |
