@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">简约直播</string>
+    <string name="hint">方向键选择 · OK 播放 · 长按 OK 收藏/取消 · 数字键直选</string>
+</resources>

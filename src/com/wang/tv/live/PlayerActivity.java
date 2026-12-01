@@ -1,0 +1,892 @@
+package com.wang.tv.live;
+
+import android.app.Activity;
+import android.content.res.Configuration;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.text.Spannable;
+import android.text.SpannableString;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
+import android.widget.GridView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 播放页：画面上不挂任何常驻元素。
+ * 上下 换台 / 左右 切分类 / OK 呼出频道列表 / 长按 OK 重连 / 数字键直选 / 返回退出。
+ */
+public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
+
+    /** 播放页在前台时探测线程让路，不跟播放抢网络 */
+    private static volatile boolean playing = false;
+
+    public static boolean isPlaying() {
+        return playing;
+    }
+
+    private Playlist playlist;
+    private int groupIndex = 0;
+    private ArrayList<Channel> list = new ArrayList<Channel>();
+
+    private int idx = 0;
+    private int sel = 0;
+    private int failCount = 0;
+    private int srcIdx = 0;
+
+    private boolean retried = false;
+    private boolean surfaceReady = false;
+    private boolean listVisible = false;
+    private boolean started = false;
+
+    private FrameLayout stage;
+    private SurfaceView surface;
+    private LinearLayout infoBar;
+    private LinearLayout panel;
+    private TextView iNum, iName, iGroup, iTime;
+    private TextView statusTv, toast, pNow, pHint;
+    private ProgressBar pb;
+    private ListView pList;
+    private SectionAdapter secAdapter;
+    private final ArrayList<Object> rows = new ArrayList<Object>();
+    private final ArrayList<Integer> headerPos = new ArrayList<Integer>();
+    private boolean panelVisible = false;
+
+    private static final class Header {
+        final String text;
+
+        Header(String t) {
+            text = t;
+        }
+    }
+
+    private static final class Notice {
+        final String text;
+
+        Notice(String t) {
+            text = t;
+        }
+    }
+
+    private MediaPlayer mp;
+    private String pendingUrl;
+    private String originalUrl;
+
+    private final Handler h = new Handler();
+    private final ExecutorService ex = Executors.newSingleThreadExecutor();
+    private final StringBuilder numberBuf = new StringBuilder();
+    private final SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.CHINA);
+    private Set<String> favSet = new HashSet<String>();
+
+    /* ---------------- 生命周期 ---------------- */
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        CrashLog.install();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        forceTvDensity();
+        setContentView(R.layout.player);
+
+        stage = (FrameLayout) findViewById(R.id.stage);
+        surface = (SurfaceView) findViewById(R.id.surface);
+        surface.getHolder().addCallback(this);
+        surface.getHolder().setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
+        infoBar = (LinearLayout) findViewById(R.id.info_bar);
+        iNum = (TextView) findViewById(R.id.i_num);
+        iName = (TextView) findViewById(R.id.i_name);
+        iGroup = (TextView) findViewById(R.id.i_group);
+        iTime = (TextView) findViewById(R.id.i_time);
+        statusTv = (TextView) findViewById(R.id.status);
+        pb = (ProgressBar) findViewById(R.id.pb);
+        toast = (TextView) findViewById(R.id.toast);
+        panel = (LinearLayout) findViewById(R.id.panel);
+        pList = (ListView) findViewById(R.id.p_list);
+        pNow = (TextView) findViewById(R.id.p_now);
+        pHint = (TextView) findViewById(R.id.p_hint);
+        secAdapter = new SectionAdapter();
+        pList.setAdapter(secAdapter);
+        pList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> a, View v, int pos, long id) {
+                onRowClick(pos);
+            }
+        });
+
+        playlist = Playlist.get(this);
+        boolean fromIntent = getIntent().hasExtra("g") || getIntent().hasExtra("i");
+        int pg = MainActivity.prefs(this).getInt("g", 0);
+        int pi = MainActivity.prefs(this).getInt("i", 0);
+        groupIndex = fromIntent ? getIntent().getIntExtra("g", 0) : pg;
+        int want = fromIntent ? getIntent().getIntExtra("i", 0) : pi;
+        android.util.Log.i("JianYue", "open at g=" + groupIndex + " i=" + want + " (fromIntent=" + fromIntent + ")");
+        loadGroup(groupIndex, want);
+
+        reloadFav();
+
+        play(idx, true);
+        if (getIntent().getBooleanExtra("panel", false)) {
+            h.postDelayed(new Runnable() {
+                public void run() {
+                    showPanel();
+                }
+            }, 1500);
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        playing = true;
+        reloadFav();
+        if (started) {
+            play(idx, true);
+        }
+        started = true;
+    }
+
+    @Override
+    protected void onStop() {
+        playing = false;
+        super.onStop();
+        h.removeCallbacksAndMessages(null);
+        releasePlayer();
+        pendingUrl = null;
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        h.removeCallbacksAndMessages(null);
+        releasePlayer();
+        ex.shutdownNow();
+    }
+
+    private void reloadFav() {
+        favSet = Fav.all(this);
+    }
+
+    private void loadGroup(int g, int wantIdx) {
+        int total = playlist.groups().size();
+        if (total == 0) {
+            return;
+        }
+        groupIndex = ((g % total) + total) % total;
+        list = playlist.channelsOf(groupIndex);
+        if (wantIdx < 0) {
+            wantIdx = 0;
+        }
+        idx = wantIdx >= list.size() ? 0 : wantIdx;
+        sel = idx;
+        if (secAdapter != null) {
+            secAdapter.notifyDataSetChanged();
+        }
+    }
+
+
+    /* ---------------- Surface ---------------- */
+
+    public void surfaceCreated(SurfaceHolder holder) {
+        surfaceReady = true;
+        if (pendingUrl != null) {
+            startPrepare(pendingUrl);
+        }
+    }
+
+    public void surfaceChanged(SurfaceHolder holder, int format, int w, int hh) {
+    }
+
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceReady = false;
+        releasePlayer();
+    }
+
+    /* ---------------- 播放 ---------------- */
+
+    private final Runnable watchdog = new Runnable() {
+        public void run() {
+            if (mp != null && mp.isPlaying()) {
+                return;
+            }
+            onFail("连接超时，这个源可能已经不在了");
+        }
+    };
+
+    private void play(final int i, boolean reset) {
+        if (list.isEmpty()) {
+            showStatus("没有可用频道");
+            return;
+        }
+        idx = i < 0 ? list.size() - 1 : (i >= list.size() ? 0 : i);
+        if (reset) {
+            failCount = 0;
+            srcIdx = 0;
+        }
+        retried = false;
+        numberBuf.setLength(0);
+
+        final Channel ch = list.get(idx);
+        originalUrl = ch.urlAt(srcIdx);
+        pendingUrl = null;
+
+        releasePlayer();
+        showInfo();
+        MainActivity.prefs(this).edit().putInt("g", groupIndex).putInt("i", idx).commit();
+        android.util.Log.i("JianYue", "play " + ch.name + " src=" + originalUrl);
+        showLoading("正在连接 " + ch.name + " …");
+        if (secAdapter != null) {
+            secAdapter.notifyDataSetChanged();
+        }
+
+        h.removeCallbacks(watchdog);
+        h.postDelayed(watchdog, 22000);
+
+        final int my = idx;
+        ex.execute(new Runnable() {
+            public void run() {
+                String u = null;
+                try {
+                    u = NetUtil.resolve(ch.url);
+                } catch (Throwable t) {
+                    android.util.Log.e("JianYue", "resolve failed", t);
+                }
+                android.util.Log.i("JianYue", "resolved=" + u);
+                final String resolved = u;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (idx != my || isFinishing()) {
+                            return;
+                        }
+                        if (resolved == null) {
+                            onFail("这个频道地址已经失效");
+                        } else {
+                            pendingUrl = resolved;
+                            if (!surfaceReady) {
+                                SurfaceHolder sh = surface.getHolder();
+                                if (sh.getSurface() != null && sh.getSurface().isValid()) {
+                                    surfaceReady = true;
+                                    android.util.Log.i("JianYue", "surface valid without callback");
+                                }
+                            }
+                            if (surfaceReady) {
+                                startPrepare(resolved);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void startPrepare(String url) {
+        releasePlayer();
+        android.util.Log.i("JianYue", "prepare " + url);
+        try {
+            mp = new MediaPlayer();
+            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            mp.setDisplay(surface.getHolder());
+
+            Map<String, String> headers = new HashMap<String, String>();
+            headers.put("User-Agent", NetUtil.UA);
+            mp.setDataSource(this, Uri.parse(url), headers);
+
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                public void onPrepared(MediaPlayer p) {
+                    h.removeCallbacks(watchdog);
+                    failCount = 0;
+                    android.util.Log.i("JianYue", "prepared, start");
+                    pb.setVisibility(View.GONE);
+                    statusTv.setVisibility(View.GONE);
+                    try {
+                        p.start();
+                    } catch (Throwable t) {
+                        onFail("启动播放失败");
+                    }
+                }
+            });
+            mp.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+                public void onVideoSizeChanged(MediaPlayer p, int w, int hh) {
+                    fitVideo(w, hh);
+                }
+            });
+            mp.setOnInfoListener(new MediaPlayer.OnInfoListener() {
+                public boolean onInfo(MediaPlayer p, int what, int extra) {
+                    if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                        showLoading("缓冲中…");
+                    } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                        pb.setVisibility(View.GONE);
+                        statusTv.setVisibility(View.GONE);
+                    }
+                    return false;
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                public boolean onError(MediaPlayer p, int what, int extra) {
+                    onFail("播放出错（" + what + "/" + extra + "）");
+                    return true;
+                }
+            });
+            mp.prepareAsync();
+        } catch (Throwable t) {
+            onFail("打不开这个流");
+        }
+    }
+
+    private void fitVideo(int vw, int vh) {
+        if (vw <= 0 || vh <= 0) {
+            return;
+        }
+        int pw = stage.getWidth();
+        int ph = stage.getHeight();
+        if (pw <= 0 || ph <= 0) {
+            return;
+        }
+        float va = (float) vw / (float) vh;
+        float pa = (float) pw / (float) ph;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surface.getLayoutParams();
+        if (va > pa) {
+            lp.width = pw;
+            lp.height = (int) (pw / va);
+        } else {
+            lp.height = ph;
+            lp.width = (int) (ph * va);
+        }
+        lp.gravity = Gravity.CENTER;
+        surface.setLayoutParams(lp);
+    }
+
+    private void releasePlayer() {
+        if (mp == null) {
+            return;
+        }
+        try {
+            mp.setOnPreparedListener(null);
+            mp.setOnErrorListener(null);
+            mp.setOnInfoListener(null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (mp.isPlaying()) {
+                mp.stop();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            mp.reset();
+        } catch (Throwable ignored) {
+        }
+        try {
+            mp.release();
+        } catch (Throwable ignored) {
+        }
+        mp = null;
+    }
+
+    private void onFail(String msg) {
+        android.util.Log.w("JianYue", "fail: " + msg + " (idx=" + idx + " src=" + srcIdx + " retried=" + retried + ")");
+        h.removeCallbacks(watchdog);
+        releasePlayer();
+        pb.setVisibility(View.GONE);
+
+        if (!retried && originalUrl != null && pendingUrl != null && !originalUrl.equals(pendingUrl)) {
+            retried = true;
+            pendingUrl = originalUrl;
+            showLoading("换用原始地址重试…");
+            if (surfaceReady) {
+                startPrepare(originalUrl);
+            }
+            return;
+        }
+
+        // 还有备用源就先换源重试，全都失败才跳到下一台
+        Channel ch = list.isEmpty() ? null : list.get(idx);
+        int n = ch == null ? 1 : ch.sourceCount();
+        if (n > 1 && srcIdx + 1 < n) {
+            srcIdx++;
+            failCount++;
+            showStatus(msg + "\n换到备用源 " + (srcIdx + 1) + "/" + n + " 重试…");
+            h.postDelayed(new Runnable() {
+                public void run() {
+                    play(idx, false);
+                }
+            }, 1500);
+            return;
+        }
+
+        failCount++;
+        if (failCount <= 2) {
+            showStatus(msg + "\n3 秒后自动换下一个台…");
+            h.postDelayed(new Runnable() {
+                public void run() {
+                    play(idx + 1, false);
+                }
+            }, 3000);
+        } else {
+            showStatus(msg + "\n\n按 OK 呼出频道列表换台，按返回键退出");
+        }
+    }
+
+    private void showStatus(String text) {
+        statusTv.setText(text);
+        statusTv.setVisibility(View.VISIBLE);
+        pb.setVisibility(View.GONE);
+    }
+
+    private void showLoading(String text) {
+        statusTv.setText(text);
+        statusTv.setVisibility(View.VISIBLE);
+        pb.setVisibility(View.VISIBLE);
+    }
+
+    /* ---------------- 轻提示 ---------------- */
+
+    private final Runnable disarmExit = new Runnable() {
+        public void run() {
+            exitArmed = false;
+        }
+    };
+
+    private final Runnable hideToast = new Runnable() {
+        public void run() {
+            if (toast != null) {
+                toast.setVisibility(View.GONE);
+            }
+        }
+    };
+
+    private void showToast(String text) {
+        if (toast == null) {
+            return;
+        }
+        toast.setText(text);
+        toast.setVisibility(View.VISIBLE);
+        h.removeCallbacks(hideToast);
+        h.postDelayed(hideToast, 2500);
+    }
+
+    /* ---------------- 底部信息条 ---------------- */
+
+    private final Runnable hideInfo = new Runnable() {
+        public void run() {
+            if (!listVisible) {
+                infoBar.setVisibility(View.GONE);
+            }
+        }
+    };
+
+    private void showInfo() {
+        if (list.isEmpty()) {
+            return;
+        }
+        Channel c = list.get(idx);
+        iNum.setText(String.valueOf(idx + 1));
+        iName.setText(c.name);
+        int n = c.sourceCount();
+        iGroup.setText(n > 1 ? c.group + " · 源 " + (srcIdx + 1) + "/" + n : c.group);
+        iTime.setText(fmt.format(new Date()));
+        infoBar.setVisibility(View.VISIBLE);
+        h.removeCallbacks(hideInfo);
+        h.postDelayed(hideInfo, 3500);
+    }
+
+    /* ---------------- 频道列表 ---------------- */
+
+    private void showPanel() {
+        panelVisible = true;
+        reloadFav();
+        buildRows();
+        secAdapter.notifyDataSetChanged();
+        pNow.setText("正在播放 " + list.get(idx).name);
+        panel.setVisibility(View.VISIBLE);
+        infoBar.setVisibility(View.GONE);
+        h.removeCallbacks(hideInfo);
+        final int target = posOfPlaying();
+        pList.post(new Runnable() {
+            public void run() {
+                pList.requestFocus();
+                pList.setSelection(target);
+                Log.i("JianYue", "panel rows=" + rows.size() + " sections=" + headerPos.size()
+                        + " list=" + pList.getWidth() + "x" + pList.getHeight()
+                        + " sel=" + pList.getSelectedItemPosition());
+            }
+        });
+    }
+
+    private void hidePanel() {
+        panelVisible = false;
+        panel.setVisibility(View.GONE);
+        showInfo();
+    }
+
+    /** 拼出「分类标题 + 该分类所有台」的一列数据 */
+    private void buildRows() {
+        rows.clear();
+        headerPos.clear();
+
+        ArrayList<Channel> fav = Fav.list(this, playlist);
+        headerPos.add(rows.size());
+        rows.add(new Header("收藏    " + fav.size() + " 台"));
+        if (fav.isEmpty()) {
+            rows.add(new Notice("还没有收藏：在频道上长按 OK，或按遥控器菜单键"));
+        } else {
+            rows.addAll(fav);
+        }
+
+        for (int g = 0; g < playlist.groups().size(); g++) {
+            ArrayList<Channel> l = playlist.channelsOf(g);
+            headerPos.add(rows.size());
+            rows.add(new Header(playlist.groups().get(g) + "    " + l.size() + " 台"));
+            rows.addAll(l);
+        }
+    }
+
+    private int posOfPlaying() {
+        if (list.isEmpty()) {
+            return 0;
+        }
+        Channel cur = list.get(idx);
+        for (int k = 0; k < rows.size(); k++) {
+            Object o = rows.get(k);
+            if (o instanceof Channel) {
+                Channel c = (Channel) o;
+                if (c.group.equals(cur.group) && c.name.equals(cur.name)) {
+                    return k;
+                }
+            }
+        }
+        return 0;
+    }
+
+    /** 左右键：跳到相邻分类的标题行 */
+    private void jumpSection(int dir) {
+        if (headerPos.isEmpty()) {
+            return;
+        }
+        int sel = pList.getSelectedItemPosition();
+        if (sel < 0) {
+            sel = 0;
+        }
+        int cur = 0;
+        for (int k = 0; k < headerPos.size(); k++) {
+            if (headerPos.get(k) <= sel) {
+                cur = k;
+            }
+        }
+        int nx = cur + dir;
+        if (nx < 0) {
+            nx = headerPos.size() - 1;
+        }
+        if (nx >= headerPos.size()) {
+            nx = 0;
+        }
+        pList.setSelection(headerPos.get(nx));
+    }
+
+    private void onRowClick(int pos) {
+        if (pos < 0 || pos >= rows.size()) {
+            return;
+        }
+        Object o = rows.get(pos);
+        if (o instanceof Channel) {
+            playChannel((Channel) o);
+            return;
+        }
+        // 点标题行：把焦点推进到它下面的第一台
+        for (int k = pos + 1; k < rows.size(); k++) {
+            if (rows.get(k) instanceof Channel) {
+                pList.setSelection(k);
+                break;
+            }
+        }
+    }
+
+    /** 从选台列表里播某台：换回它本来的分类与序号再播 */
+    private void playChannel(Channel c) {
+        int g = playlist.groups().indexOf(c.group);
+        if (g < 0) {
+            g = 0;
+        }
+        ArrayList<Channel> gl = playlist.channelsOf(g);
+        int i = 0;
+        for (int k = 0; k < gl.size(); k++) {
+            if (gl.get(k).name.equals(c.name)) {
+                i = k;
+                break;
+            }
+        }
+        loadGroup(g, i);
+        hidePanel();
+        play(idx, true);
+    }
+
+    private boolean exitArmed = false;
+
+    private void switchSource() {
+        if (list.isEmpty()) {
+            return;
+        }
+        Channel c = list.get(idx);
+        int n = c.sourceCount();
+        if (n <= 1) {
+            showToast("这个台只有 1 个源，正在重连");
+            play(idx, true);
+            return;
+        }
+        srcIdx = (srcIdx + 1) % n;
+        showToast("已切换到源 " + (srcIdx + 1) + "/" + n);
+        play(idx, false);
+    }
+
+    /* ---------------- 分类切换 ---------------- */
+
+    private void switchGroup(int delta) {
+        int total = playlist.groups().size();
+        if (total <= 1) {
+            return;
+        }
+        int g = ((groupIndex + delta) % total + total) % total;
+        loadGroup(g, idx);
+        play(idx, true);
+        showInfo();
+    }
+
+    /* ---------------- 按键 ---------------- */
+
+    /** 播放页收藏：菜单键或数字 0。放在 dispatchKeyEvent 里，避免被窗口层拦掉。 */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent ev) {
+        int code = ev.getKeyCode();
+        if ((code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_0)
+                && ev.getAction() == KeyEvent.ACTION_UP) {
+            toggleFavCurrent();
+            return true;
+        }
+        return super.dispatchKeyEvent(ev);
+    }
+
+    private void toggleFavCurrent() {
+        // 面板展开时收藏"高亮的那台"，否则收藏"正在播放的那台"
+        Channel c = null;
+        if (panelVisible) {
+            int pos = pList.getSelectedItemPosition();
+            if (pos >= 0 && pos < rows.size() && rows.get(pos) instanceof Channel) {
+                c = (Channel) rows.get(pos);
+            }
+        }
+        if (c == null && !list.isEmpty()) {
+            c = list.get(idx);
+        }
+        if (c == null) {
+            return;
+        }
+        boolean now = Fav.toggle(this, c);
+        Log.i("JianYue", "fav toggle(player) " + c.name + " -> " + now);
+        showToast(now ? "已收藏 " + c.name : "已取消收藏 " + c.name);
+        reloadFav();
+        if (panelVisible) {
+            int keep = pList.getSelectedItemPosition();
+            buildRows();
+            secAdapter.notifyDataSetChanged();
+            if (keep >= 0 && keep < rows.size()) {
+                pList.setSelection(keep);
+            }
+        } else if (secAdapter != null) {
+            secAdapter.notifyDataSetChanged();
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent ev) {
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (panelVisible) {
+                hidePanel();
+                return true;
+            }
+            if (exitArmed) {
+                finish();
+                return true;
+            }
+            exitArmed = true;
+            showToast("再按一次返回键退出");
+            h.removeCallbacks(disarmExit);
+            h.postDelayed(disarmExit, 2000);
+            return true;
+        }
+
+        // 面板展开时：上下/OK 交给列表自己处理，左右用来跳分类
+        if (panelVisible) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                jumpSection(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
+                return true;
+            }
+            return super.onKeyDown(code, ev);
+        }
+
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+            if (ev.getRepeatCount() >= 1) {
+                // 长按：换下一个源（单源时就等于重连）
+                switchSource();
+                return true;
+            }
+            showPanel();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            play(code == KeyEvent.KEYCODE_DPAD_UP ? idx - 1 : idx + 1, true);
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+            switchGroup(-1);
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            switchGroup(1);
+            return true;
+        }
+        int d = digit(code);
+        if (d >= 0) {
+            if (numberBuf.length() >= 3) {
+                numberBuf.setLength(0);
+            }
+            numberBuf.append(d);
+            h.removeCallbacks(jump);
+            h.postDelayed(jump, 1200);
+            showInfo();
+            return true;
+        }
+        return super.onKeyDown(code, ev);
+    }
+
+    private final Runnable jump = new Runnable() {
+        public void run() {
+            try {
+                int n = Integer.parseInt(numberBuf.toString());
+                numberBuf.setLength(0);
+                if (n >= 1 && n <= list.size()) {
+                    play(n - 1, true);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    };
+
+    private static int digit(int code) {
+        if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9) {
+            return code - KeyEvent.KEYCODE_0;
+        }
+        return -1;
+    }
+
+    /* ---------------- 列表适配 ---------------- */
+
+    private class SectionAdapter extends BaseAdapter {
+        public int getCount() {
+            return rows.size();
+        }
+
+        public Object getItem(int p) {
+            return rows.get(p);
+        }
+
+        public long getItemId(int p) {
+            return p;
+        }
+
+        public View getView(int p, View convert, ViewGroup parent) {
+            TextView t = convert instanceof TextView ? (TextView) convert : new TextView(PlayerActivity.this);
+            Object o = rows.get(p);
+            if (o instanceof Header) {
+                String full = ((Header) o).text;
+                String name = full;
+                String cnt = "";
+                int sp = full.indexOf("    ");
+                if (sp > 0) {
+                    name = full.substring(0, sp);
+                    cnt = full.substring(sp + 4).trim();
+                }
+                SpannableString ss = new SpannableString("▍ " + name + (cnt.length() > 0 ? "   " + cnt : ""));
+                ss.setSpan(new ForegroundColorSpan(0xFF3DA5FF), 0, 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                int nEnd = 2 + name.length();
+                ss.setSpan(new ForegroundColorSpan(0xFFF2F6FC), 2, nEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), 2, nEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new RelativeSizeSpan(0.72f), nEnd, ss.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new ForegroundColorSpan(0xFF7E8797), nEnd, ss.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                t.setText(ss);
+                t.setTextSize(22);
+                t.setSingleLine(true);
+                t.setPadding(dp(14), dp(14), dp(14), dp(6));
+                t.setBackgroundColor(0x00000000);
+            } else if (o instanceof Notice) {
+                t.setText(((Notice) o).text);
+                t.setTextSize(14);
+                t.setTextColor(0xFF6F7A8A);
+                t.setSingleLine(true);
+                t.setPadding(dp(30), dp(8), dp(16), dp(8));
+                t.setBackgroundColor(0x00000000);
+            } else {
+                Channel c = (Channel) o;
+                boolean fav = favSet.contains(Fav.key(c));
+                boolean playing = !list.isEmpty() && c.group.equals(list.get(idx).group)
+                        && c.name.equals(list.get(idx).name);
+                String prefix = playing ? "● " : (fav ? "★ " : "");
+                t.setText(prefix + c.name);
+                t.setTextSize(18);
+                t.setTextColor(playing ? 0xFF3DA5FF : 0xFFDCE3ED);
+                t.setSingleLine(true);
+                t.setPadding(dp(30), dp(9), dp(16), dp(9));
+                t.setBackgroundColor(0x00000000);
+            }
+            return t;
+        }
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    /** 电视实际 density 不确定：统一按 1080p 电视的 320dpi（960dp 视口）渲染 */
+    private void forceTvDensity() {
+        try {
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            if (dm.density < 1.6f) {
+                Configuration cfg = new Configuration(getResources().getConfiguration());
+                cfg.densityDpi = 320;
+                dm.densityDpi = 320;
+                dm.density = 2.0f;
+                dm.scaledDensity = 2.0f;
+                dm.xdpi = 320;
+                dm.ydpi = 320;
+                getResources().updateConfiguration(cfg, dm);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+}

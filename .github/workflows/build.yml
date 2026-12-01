@@ -1,0 +1,83 @@
+name: build-apk
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 补齐 build-tools 34.0.0 / android-35
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "build-tools;34.0.0" "platforms;android-35" > /dev/null
+
+      - name: 还原签名 keystore（可选）
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "${KEYSTORE_B64}" ]; then
+            printf '%s' "${KEYSTORE_B64}" | base64 -d > ~/.android/debug.keystore
+            echo "使用仓库 secret 提供的 keystore"
+          else
+            echo "::warning::未配置 KEYSTORE_B64，将使用临时 debug key，签名与已装版本不一致，无法覆盖安装"
+          fi
+
+      - name: 构建
+        run: sh build-ci.sh
+
+      - name: 读取版本号
+        id: meta
+        run: |
+          BADGING="$(/usr/local/lib/android/sdk/build-tools/34.0.0/aapt2 dump badging build/JianYueLive.apk | head -1)"
+          echo "badging=$BADGING"
+          echo "version=$(echo "$BADGING" | sed -E "s/.*versionName='([^']*)'.*/\1/")" >> "$GITHUB_OUTPUT"
+          echo "code=$(echo "$BADGING" | sed -E "s/.*versionCode='([^']*)'.*/\1/")" >> "$GITHUB_OUTPUT"
+          echo "size=$(stat -c%s build/JianYueLive.apk)" >> "$GITHUB_OUTPUT"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: JianYueLive_${{ steps.meta.outputs.version }}
+          path: build/JianYueLive.apk
+          if-no-files-found: error
+
+      - name: 打 tag 时发 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp build/JianYueLive.apk "JianYueLive_${{ steps.meta.outputs.version }}.apk"
+          gh release create "${GITHUB_REF_NAME}" "JianYueLive_${{ steps.meta.outputs.version }}.apk" \
+            --title "简约直播 ${GITHUB_REF_NAME}" \
+            --notes "Android 4.3 (API 18) 极简电视直播，无广告无登录。"
+
+      - name: 汇总
+        run: |
+          {
+            echo "### 简约直播 v${{ steps.meta.outputs.version }} (versionCode ${{ steps.meta.outputs.code }})"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 版本名 | ${{ steps.meta.outputs.version }} |"
+            echo "| versionCode | ${{ steps.meta.outputs.code }} |"
+            echo "| APK 大小 | ${{ steps.meta.outputs.size }} 字节 |"
+          } >> "$GITHUB_STEP_SUMMARY"
