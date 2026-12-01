@@ -5,7 +5,7 @@
 不是乐视 S40 Air 专用。任何 **Android 4.3 及以上**的电视、盒子、投影都能装——S40 Air 只是当初开发时手上那台
 （Android 4.3 / API 18 / Mstar 6A918 / 2GB+8GB / 1080p / armv7），也是唯一做过真机验证的机型。
 
-- 包名 `com.wang.tv.live`，minSdk 18，targetSdk 18
+- 包名 `com.wang.tv.live`，minSdk 18，targetSdk 24
 - 原生 Java + 原生控件，不依赖 Gradle / AndroidX / Kotlin，APK 约 2.8MB
 - 频道源是一份公开 m3u 列表，App 只做播放器
 
@@ -17,19 +17,28 @@
 | **4.3 – 4.4** | 18 – 19 | ✅ | 开发与实测环境，跑得最稳 |
 | 5.0 – 8.1 | 21 – 27 | ✅ | 预期正常；未逐台实测 |
 | 9 – 13 | 28 – 33 | ✅ | 能播能看。开机自启从 9 起逐步受限，10+ 基本要靠手动打开 |
-| **14 及以上** | 34+ | ❌ 被系统拒绝 | Android 14 起封杀 `targetSdk < 23` 的老包，装在系统层面就失败 |
+| **14 – 17** | 34 – 37 | ✅ | 能装能播。targetSdk 24 已越过安装门槛 |
+
+Android 从 14 开始，系统会在安装环节直接拒收太老的包（`INSTALL_FAILED_DEPRECATED_SDK_VERSION`），
+门槛逐年抬高：**14 要 ≥ 23，15 / 16 / 17 要 ≥ 24**。所以这里把 targetSdk 定在 24——刚好卡在能装的最低位，
+一次覆盖到 Android 17，同时不去碰 26 / 28 那些会改变运行行为的线。
 
 几个和时间点绑在一起的细节：
 
-- **HTTP 直播流**：m3u8 是明文 `http://`，Android 9 起默认禁明文，但因为 targetSdk 只到 18，这个限制没生效。
-  哪天把 targetSdk 提到 28 以上，这条路会立刻断，得配 `networkSecurityConfig`。
-- **开机自启**：targetSdk 18 时后台拉起 Activity 不受限，9 开始收紧、10 以后基本被拦。新电视上大概率不生效。
+- **HTTP 直播流**：m3u8 是明文 `http://`，Android 9 起默认禁明文，但那条规则只对 `targetSdk ≥ 28` 生效。
+  这里停在 24，所以不用配 `networkSecurityConfig`，`http` 源照旧能播。targetSdk 一旦提到 28 以上，这条路会立刻断。
+- **开机自启**：`targetSdk < 26` 时，Android 8 引入的后台 Service / 隐式广播限制不会套到这个 App 上，
+  开机广播拉起服务和闹钟的旧写法仍然成立。但「后台启动 Activity」的限制是 Android 10 起对所有应用生效的，
+  跟 targetSdk 无关，新电视上自启依然要靠手动点开或系统白名单。
+- **权限**：`targetSdk ≥ 23` 会启用运行时权限模型，但这个 App 只用 INTERNET / RECEIVE_BOOT_COMPLETED /
+  ACCESS_NETWORK_STATE 这类普通权限，没有一条需要弹窗。`WRITE_EXTERNAL_STORAGE` 声明里加了
+  `maxSdkVersion="18"`——只有 4.3 那台需要它写自己的外部目录，4.4 起写 `Android/data/<包名>/` 本来就免权限。
+- **Doze**：Android 6 起设备会进 Doze，普通的 `AlarmManager.set()` 会被推迟到维护窗口，5 分钟兜底闹钟会失准。
+  代码里改用反射调 `setExactAndAllowWhileIdle`（反射而不是直调，是为了不在 4.3 的 Dalvik 上留下找不到方法的引用），
+  调用失败才退回普通 `set()`。
 - **存储**：只往 `Android/data/<包名>/files/` 写封面缓存，任何版本都不需要授权。
 - **分辨率**：UI 按 1080p / 320dpi 设计，`density < 1.6` 时强制抬到 2.0（视口 960×540dp）。720p 电视也能用，
   只是整体按同一套尺寸缩放。
-
-想让一个包覆盖 4.3 → 15：把 `AndroidManifest.xml` 的 targetSdk 提到 23 即可（minSdk 保持 18）。代价是权限模型
-和后台启动规则换一套，自启要单独调。
 
 ## 功能
 
@@ -37,7 +46,9 @@
 |---|---|
 | 频道墙 | 一行 4 张卡片，真画面截帧封面 + 台名 + 直播角标 |
 | 焦点预览 | 焦点卡片用 `TextureView` 静音试播 1.5s 后抓帧，作为该台封面缓存 |
-| Ken Burns | 封面 1.00→1.06 缓动微动，四列错峰，离开页面即停 |
+| Ken Burns | 封面 1.00→1.12 / 7s 缓动微动，四列错峰，离开页面即停 |
+| 焦点蓝框 | `FocusRingView` 自绘 396×290 圆角框，焦点切换 240ms 减速滑动，只重绘脏区 |
+| 换台加载 | Han. 的 16 帧小跑循环（assets/run 预解码）+ 细蓝环 + 轻微呼吸 |
 | 封面自更新 | 每频道一张缓存，上限 90 个文件 / 6MB，按 mtime 淘汰 |
 | 选台面板 | 播放页左侧半透明面板（430dp×430dp），分类 + 台数 + 正在播放标记 |
 | 收藏 | 长按 650ms 收藏（4.3 的 GridView 不回调 OnItemLongClick，自行计时） |
@@ -103,7 +114,12 @@ adb shell am start --user 0 -a android.intent.action.VIEW \
 ## 工作方式
 
 我和豆包的分工是：我描述「想要什么」，它写代码、构建、推包；我看电视上的实际效果，说「哪里丑/哪里卡」，
-它改一处再出一版。前前后后出了 30 多个版本，每个版本只动一个点。
+它改一处再出一版。前前后后出了 40 多个版本，每个版本只动一个点。
+
+最近一轮（3.28 → 3.34）动的是观感：首页封面微动幅度加大、焦点蓝框改成自绘滑动、桌面图标抠成透明底，
+换台的加载动画从「圆形头像 + 旋转弧」换成 Han. 的逐帧小跑。踩过一个坑：帧图走「资源 id + decodeResource」
+在乐视这版 4.3 ROM 上会静默返回 null（异常被 BitmapFactory 内部吞掉），看不出错，只是加载界面一片黑；
+改成把圆形透明通道烘进 PNG、塞 assets 用 `decodeStream` 读，才在电视上正常跑起来。
 
 具体的技术路径是手写 Java + 原生控件，用 Android SDK 自带的命令行工具直接出包，流程固定五步：
 
