@@ -47,8 +47,23 @@ jobs:
         run: |
           mkdir -p ~/.android
           if [ -n "${KEYSTORE_B64}" ]; then
-            printf '%s' "${KEYSTORE_B64}" | base64 -d > ~/.android/debug.keystore
-            echo "使用仓库 secret 提供的 keystore"
+            # 去掉空格/换行/制表符等一切空白，避免从记事本复制时带入换行导致解码失败
+            printf '%s' "${KEYSTORE_B64}" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore 2>/dev/null || {
+              echo "::error::KEYSTORE_B64 解码失败，secret 内容不是合法的 base64"
+              exit 1
+            }
+            KS_SHA="$(sha256sum ~/.android/debug.keystore | cut -d' ' -f1)"
+            echo "keystore sha256: ${KS_SHA}"
+            CERT="$(keytool -list -keystore ~/.android/debug.keystore -storepass android 2>/dev/null \
+              | sed -n 's/.*证书指纹.*: //p' | tr -d ':[:space:]')"
+            echo "证书指纹: ${CERT}"
+            # 必须与电视上已装版本同签名，否则覆盖安装会 INSTALL_FAILED_UPDATE_INCOMPATIBLE
+            EXPECT="8359D940F88213FB796948AB11EB01854C24E455CB15BA870CA2DD2B869457C4"
+            if [ "${CERT}" != "${EXPECT}" ]; then
+              echo "::error::keystore 证书指纹不匹配：期望 ${EXPECT}，实际 ${CERT:-空}"
+              exit 1
+            fi
+            echo "keystore 校验通过，与已发布版本同签名"
           else
             echo "::warning::未配置 KEYSTORE_B64，将使用临时 debug key，签名与已装版本不一致，无法覆盖安装"
           fi
