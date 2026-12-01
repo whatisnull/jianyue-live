@@ -75,7 +75,7 @@ jobs:
       - name: 校验产物签名（必须与电视上已装版本一致）
         run: |
           CERT="$("${ANDROID_HOME}/build-tools/34.0.0/apksigner" verify --print-certs build/JianYueLive.apk \
-            | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ':[:space:]')"
+            | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ':[:space:]' | tr 'a-f' 'A-F')"
           echo "产物证书 SHA-256: ${CERT:-空}"
           EXPECT="8359D940F88213FB796948AB11EB01854C24E455CB15BA870CA2DD2B869457C4"
           if [ "${CERT}" != "${EXPECT}" ]; then
