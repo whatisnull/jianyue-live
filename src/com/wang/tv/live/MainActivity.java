@@ -31,6 +31,7 @@ import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.ForegroundColorSpan;
 import android.graphics.Bitmap;
+import android.graphics.RectF;
 import android.widget.BaseAdapter;
 import android.widget.ImageView;
 import android.widget.GridView;
@@ -59,6 +60,8 @@ public class MainActivity extends Activity {
 
     private ListView groupList;
     private GridView grid;
+    private FocusRingView ring;
+    private boolean scrollingGrid = false;
     private TextView clock;
     private TextView verTv;
     private TextView hint;
@@ -144,6 +147,7 @@ public class MainActivity extends Activity {
 
         groupList = (ListView) findViewById(R.id.group_list);
         grid = (GridView) findViewById(R.id.channel_grid);
+        ring = (FocusRingView) findViewById(R.id.focus_ring);
         clock = (TextView) findViewById(R.id.clock);
         verTv = (TextView) findViewById(R.id.ver);
         try {
@@ -188,16 +192,25 @@ public class MainActivity extends Activity {
         grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 schedulePreview();
+                syncRing(!scrollingGrid);
             }
 
             public void onNothingSelected(AdapterView<?> parent) {
                 stopPreview();
+                syncRing(false);
             }
         });
         grid.setOnScrollListener(new AbsListView.OnScrollListener() {
             public void onScrollStateChanged(AbsListView view, int state) {
                 if (state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
                     stopPreview();
+                    scrollingGrid = true;
+                    if (ring != null) {
+                        ring.moveTo(null, false);
+                    }
+                } else {
+                    scrollingGrid = false;
+                    syncRing(false);
                 }
             }
 
@@ -228,8 +241,10 @@ public class MainActivity extends Activity {
                 if (focusIdx > 0 && focusIdx < current.size()) {
                     grid.setSelection(focusIdx);
                 }
+                syncRing(false);
             }
         });
+        slideInRail();
         ticker.run();
         startProbe();
     }
@@ -250,6 +265,7 @@ public class MainActivity extends Activity {
             if (channelAdapter != null) {
                 channelAdapter.notifyDataSetChanged();
             }
+            syncRing(false);
         } catch (Throwable ignored) {
         }
     }
@@ -365,6 +381,7 @@ public class MainActivity extends Activity {
         current = channelsOf(pos);
         channelAdapter.notifyDataSetChanged();
         grid.setSelection(0);
+        syncRing(false);
         if (pos == 0 && current.isEmpty()) {
             hint.setText(EMPTY_TIP);
         } else {
@@ -461,32 +478,53 @@ public class MainActivity extends Activity {
     /* ---------------- 频道墙 ---------------- */
 
     private Runnable pCap;
-    private final java.util.ArrayList<android.animation.ObjectAnimator> kbAnims =
-            new java.util.ArrayList<android.animation.ObjectAnimator>();
 
-    /** 静态封面做极慢的 1.00→1.06 呼吸位移，纯 GPU 合成，不额外解码 */
+    /** 静态封面做缓慢的 1.00→1.12 呼吸推进（7 秒一个来回，纯 GPU 缩放，不额外解码） */
     private void kenBurns(ImageView cover, int pos) {
         try {
             if (cover == null) {
                 return;
             }
-            cover.animate().cancel();
+            cancelCoverAnim(cover);
             cover.setScaleX(1f);
             cover.setScaleY(1f);
             android.animation.PropertyValuesHolder sx =
-                    android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.06f);
+                    android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.12f);
             android.animation.PropertyValuesHolder sy =
-                    android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.06f);
+                    android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.12f);
             android.animation.ObjectAnimator a =
                     android.animation.ObjectAnimator.ofPropertyValuesHolder(cover, sx, sy);
-            a.setDuration(9000);
-            a.setStartDelay((pos % 4) * 1200L);
+            a.setDuration(7000);
+            a.setStartDelay((pos % 4) * 180L + (pos / 4) * 90L);
             a.setRepeatCount(android.animation.ValueAnimator.INFINITE);
             a.setRepeatMode(android.animation.ValueAnimator.REVERSE);
             a.start();
-            kbAnims.add(a);
-            if (kbAnims.size() > 30) {
-                kbAnims.remove(0);
+            cover.setTag(a);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 复用卡片视图前先掐掉它身上残留的动画，避免多个 animator 互相打架 */
+    private void cancelCoverAnim(ImageView cover) {
+        if (cover == null) {
+            return;
+        }
+        try {
+            Object t = cover.getTag();
+            if (t instanceof android.animation.ObjectAnimator) {
+                ((android.animation.ObjectAnimator) t).cancel();
+            }
+            cover.setTag(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void resetCover(ImageView cover) {
+        cancelCoverAnim(cover);
+        try {
+            if (cover != null) {
+                cover.setScaleX(1f);
+                cover.setScaleY(1f);
             }
         } catch (Throwable ignored) {
         }
@@ -494,10 +532,62 @@ public class MainActivity extends Activity {
 
     private void stopKenBurns() {
         try {
-            for (android.animation.ObjectAnimator a : kbAnims) {
-                a.cancel();
+            for (int i = 0; i < grid.getChildCount(); i++) {
+                resetCover((ImageView) grid.getChildAt(i).findViewById(R.id.cover));
             }
-            kbAnims.clear();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 把蓝框对齐到当前选中的卡片；animate=true 时从旧位置滑过去 */
+    private void syncRing(final boolean animate) {
+        try {
+            if (ring == null || grid == null) {
+                return;
+            }
+            ring.post(new Runnable() {
+                public void run() {
+                    try {
+                        int pos = grid.getSelectedItemPosition();
+                        int first = grid.getFirstVisiblePosition();
+                        View child = pos == AdapterView.INVALID_POSITION ? null
+                                : grid.getChildAt(pos - first);
+                        if (child == null || child.getWidth() <= 0) {
+                            ring.moveTo(null, false);
+                            return;
+                        }
+                        int[] g = new int[2];
+                        int[] r = new int[2];
+                        int[] c = new int[2];
+                        grid.getLocationInWindow(g);
+                        ring.getLocationInWindow(r);
+                        child.getLocationInWindow(c);
+                        RectF t = new RectF(
+                                c[0] - r[0],
+                                c[1] - r[1],
+                                c[0] - r[0] + child.getWidth(),
+                                c[1] - r[1] + child.getHeight());
+                        ring.moveTo(t, animate);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 左侧分组栏进场：从左边滑进来 + 淡入 */
+    private void slideInRail() {
+        try {
+            float off = 150f * getResources().getDisplayMetrics().density;
+            groupList.setTranslationX(-off);
+            groupList.setAlpha(0.3f);
+            groupList.animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .setDuration(320)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                    .start();
         } catch (Throwable ignored) {
         }
     }
@@ -729,6 +819,7 @@ public class MainActivity extends Activity {
                 name.setText(fav ? "★ " + c.name : c.name);
                 return v;
             }
+            resetCover(cover);
             cover.setVisibility(View.GONE);
             scrim.setVisibility(View.GONE);
             Bitmap bm = Logos.get(this_activity(), c.name);

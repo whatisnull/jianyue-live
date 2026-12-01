@@ -72,18 +72,30 @@
                 android:layout_height="match_parent"
                 android:background="@color/line" />
 
-            <GridView
-                android:id="@+id/channel_grid"
+            <FrameLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:horizontalSpacing="11dp"
-                android:listSelector="@drawable/sel_channel"
-                android:numColumns="4"
-                android:padding="13dp"
-                android:scrollbars="none"
-                android:stretchMode="columnWidth"
-                android:verticalSpacing="11dp" />
+                android:layout_weight="1">
+
+                <GridView
+                    android:id="@+id/channel_grid"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:horizontalSpacing="11dp"
+                    android:listSelector="@drawable/sel_channel"
+                    android:numColumns="4"
+                    android:padding="13dp"
+                    android:scrollbars="none"
+                    android:stretchMode="columnWidth"
+                    android:verticalSpacing="11dp" />
+
+                <com.wang.tv.live.FocusRingView
+                    android:id="@+id/focus_ring"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clickable="false"
+                    android:focusable="false" />
+            </FrameLayout>
         </LinearLayout>
 
         <View

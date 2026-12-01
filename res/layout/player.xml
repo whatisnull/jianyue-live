@@ -11,23 +11,29 @@
         android:layout_height="match_parent"
         android:layout_gravity="center" />
 
-    <ProgressBar
-        android:id="@+id/pb"
-        style="?android:attr/progressBarStyleLarge"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center" />
-
-    <TextView
-        android:id="@+id/status"
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:gravity="center"
-        android:lineSpacingExtra="8dp"
-        android:padding="24dp"
-        android:textColor="#FFDAE3EF"
-        android:textSize="20sp" />
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <com.wang.tv.live.LiveLoaderView
+            android:id="@+id/loader"
+            android:layout_width="168dp"
+            android:layout_height="168dp" />
+
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:gravity="center"
+            android:lineSpacingExtra="8dp"
+            android:padding="24dp"
+            android:textColor="#FFDAE3EF"
+            android:textSize="20sp" />
+    </LinearLayout>
 
     <!-- 底部信息条：只在换台/操作时浮出 3.5 秒 -->
     <LinearLayout

@@ -74,7 +74,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private LinearLayout panel;
     private TextView iNum, iName, iGroup, iTime;
     private TextView statusTv, toast, pNow, pHint;
-    private ProgressBar pb;
+    private LiveLoaderView loader;
     private ListView pList;
     private SectionAdapter secAdapter;
     private final ArrayList<Object> rows = new ArrayList<Object>();
@@ -127,7 +127,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         iGroup = (TextView) findViewById(R.id.i_group);
         iTime = (TextView) findViewById(R.id.i_time);
         statusTv = (TextView) findViewById(R.id.status);
-        pb = (ProgressBar) findViewById(R.id.pb);
+        loader = (LiveLoaderView) findViewById(R.id.loader);
         toast = (TextView) findViewById(R.id.toast);
         panel = (LinearLayout) findViewById(R.id.panel);
         pList = (ListView) findViewById(R.id.p_list);
@@ -323,7 +323,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     h.removeCallbacks(watchdog);
                     failCount = 0;
                     android.util.Log.i("JianYue", "prepared, start");
-                    pb.setVisibility(View.GONE);
+                    loader.stop();
                     statusTv.setVisibility(View.GONE);
                     try {
                         p.start();
@@ -342,7 +342,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                         showLoading("缓冲中…");
                     } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
-                        pb.setVisibility(View.GONE);
+                        loader.stop();
                         statusTv.setVisibility(View.GONE);
                     }
                     return false;
@@ -414,7 +414,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         android.util.Log.w("JianYue", "fail: " + msg + " (idx=" + idx + " src=" + srcIdx + " retried=" + retried + ")");
         h.removeCallbacks(watchdog);
         releasePlayer();
-        pb.setVisibility(View.GONE);
+        loader.stop();
 
         if (!retried && originalUrl != null && pendingUrl != null && !originalUrl.equals(pendingUrl)) {
             retried = true;
@@ -457,13 +457,13 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private void showStatus(String text) {
         statusTv.setText(text);
         statusTv.setVisibility(View.VISIBLE);
-        pb.setVisibility(View.GONE);
+        loader.stop();
     }
 
     private void showLoading(String text) {
         statusTv.setText(text);
         statusTv.setVisibility(View.VISIBLE);
-        pb.setVisibility(View.VISIBLE);
+        loader.start();
     }
 
     /* ---------------- 轻提示 ---------------- */

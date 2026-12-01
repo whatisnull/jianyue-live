@@ -4,7 +4,7 @@ SDK="$HOME/Library/Android/sdk"
 BT="$SDK/build-tools/34.0.0"
 D8BT="$SDK/build-tools/36.1.0"
 PLAT="$SDK/platforms/android-35/android.jar"
-cd /tmp/tvlive
+cd "$(cd "$(dirname "$0")" && pwd)"
 rm -rf build gen/com
 mkdir -p build gen
 
