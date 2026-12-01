@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.wang.tv.live"
-    android:versionCode="36"
-    android:versionName="3.26">
+    android:versionCode="37"
+    android:versionName="3.27">
 
-    <uses-sdk android:minSdkVersion="18" android:targetSdkVersion="18" />
+    <!-- minSdk 锁 18（4.3 真机）；targetSdk 提到 24，才能穿过 Android 15/16/17 的安装门槛 -->
+    <uses-sdk android:minSdkVersion="18" android:targetSdkVersion="24" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <!-- 仅 4.3 需要：API 19+ 写自己的外部目录已免权限，声明到 18 为止 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="18" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 

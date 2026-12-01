@@ -35,7 +35,7 @@ echo "== 1. 编译资源 =="
 echo "== 2. 链接资源 + 生成 R.java =="
 "$BT/aapt2" link -o build/base.apk -I "$PLAT" \
   --manifest AndroidManifest.xml -A assets \
-  --java gen --min-sdk-version 18 --target-sdk-version 18 \
+  --java gen --min-sdk-version 18 --target-sdk-version 24 \
   build/res.zip
 
 echo "== 3. javac =="
