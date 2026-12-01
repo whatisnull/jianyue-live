@@ -13,8 +13,6 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v4
 
@@ -24,10 +22,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # ubuntu-latest(24.04) 镜像已移除预装 Android SDK，cmdline-tools 不再自带，
+      # 这里用 setup-android 装上并设好 ANDROID_HOME / PATH
+      - name: 准备 Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: 补齐 build-tools 34.0.0 / android-35
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "build-tools;34.0.0" "platforms;android-35" > /dev/null
+          sdkmanager --install "build-tools;34.0.0" "platforms;android-35"
 
       - name: 还原签名 keystore（可选）
         env:
@@ -47,7 +50,7 @@ jobs:
       - name: 读取版本号
         id: meta
         run: |
-          BADGING="$(/usr/local/lib/android/sdk/build-tools/34.0.0/aapt2 dump badging build/JianYueLive.apk | head -1)"
+          BADGING="$("${ANDROID_HOME}/build-tools/34.0.0/aapt2" dump badging build/JianYueLive.apk | head -1)"
           echo "badging=$BADGING"
           echo "version=$(echo "$BADGING" | sed -E "s/.*versionName='([^']*)'.*/\1/")" >> "$GITHUB_OUTPUT"
           echo "code=$(echo "$BADGING" | sed -E "s/.*versionCode='([^']*)'.*/\1/")" >> "$GITHUB_OUTPUT"
