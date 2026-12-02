@@ -90,9 +90,21 @@ def parse_file(path, kind):
     return out
 
 
+# cztvcloud 的 lantian 频道是浙江各县市台，上游常把它挂到别的卫视名下（如黑龙江卫视→余姚台）
+BLACKLIST = ("cztvcloud.com/channels/lantian/",)
+
+
+URL_OK = re.compile(r"^https?://[A-Za-z0-9._~:/?#\[\]@!&'()*+,;=%-]+$")
+
+
 def usable(url):
     if not url.startswith("http"):
         return False
+    if not URL_OK.match(url):        # 挡掉 "...$LR•IPV4『线路20』" 这类拼接垃圾
+        return False
+    for bad in BLACKLIST:
+        if bad in url:
+            return False
     if "[" in url or "]" in url:      # IPv6 字面量，老机器没路由
         return False
     if "rtp://" in url or "udp://" in url:
