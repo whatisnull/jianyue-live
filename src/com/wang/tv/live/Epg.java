@@ -1,6 +1,7 @@
 package com.wang.tv.live;
 
 import android.content.Context;
+import android.util.Log;
 
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserFactory;
@@ -23,8 +24,10 @@ import java.util.TimeZone;
 import java.util.zip.GZIPInputStream;
 
 /**
- * 电视节目单（EPG）：只保留每个频道的「正在播」和「next」，其余边解析边丢弃。
- * 数据源是 XMLTV；6MB 的 XML 在 4.3 的机器上必须流式解析，不能整棵树建起来。
+ * 电视节目单（EPG）：只保留每个频道的「正在播」和「下一档」，其余边解析边丢弃。
+ * 数据源是 XMLTV；5～6MB 的 XML 在 4.3 的机器上必须流式解析，不能整棵树建起来。
+ * 两路源都拉，合并成一张表：同一频道两边都有数据时取「开播时间更晚」的那条
+ * （相邻节目不重叠，重叠说明源里有过期/超长块，取更晚的更接近现在）。
  */
 public class Epg {
 
@@ -42,11 +45,13 @@ public class Epg {
     }
 
     private static final String[] URLS = {
-            // 主源覆盖最全（含 CCTV1）；TLS 握手失败时再退到 http 备用源
-            "https://epg.zsdc.eu.org/t.xml.gz",
-            "http://epg.112114.xyz/pp.xml.gz",
+            "https://epg.zsdc.eu.org/t.xml.gz",   // 覆盖最全，含 CCTV1
+            "http://epg.112114.xyz/pp.xml.gz",    // http 兜底，TLS 握手不稳时也能用
     };
     private static final long CACHE_TTL = 6 * 3600 * 1000L;
+
+    /** 明显不是节目名的占位内容，宁可空着也不显示 */
+    private static final String[] JUNK = {"暂无", "广宣", "广告时段", "测试"};
 
     private static HashMap<String, Item> map = new HashMap<String, Item>();
     private static long fetchedAt;
@@ -58,17 +63,13 @@ public class Epg {
             return null;
         }
         Item it = null;
-        if (c.tvgId != null) {
-            it = map.get(norm(c.tvgId));
-            if (it == null) {
-                it = map.get(alias(c.tvgId));
-            }
+        ArrayList<String> keys = candidates(c.tvgId);
+        for (int i = 0; i < keys.size() && it == null; i++) {
+            it = map.get(keys.get(i));
         }
-        if (it == null) {
-            it = map.get(norm(c.name));
-        }
-        if (it == null) {
-            it = map.get(alias(c.name));
+        keys = candidates(c.name);
+        for (int i = 0; i < keys.size() && it == null; i++) {
+            it = map.get(keys.get(i));
         }
         if (it == null || !it.isFresh(System.currentTimeMillis())) {
             return null;
@@ -94,12 +95,18 @@ public class Epg {
         Thread t = new Thread(new Runnable() {
             public void run() {
                 try {
-                    InputStream in = open();
-                    if (in != null) {
-                        parse(in);
+                    HashMap<String, Item> out = fetch();
+                    if (out != null && !out.isEmpty()) {
+                        buildAliases(out);
+                        synchronized (Epg.class) {
+                            map = out;
+                            fetchedAt = System.currentTimeMillis();
+                        }
                         writeCache(ctx);
+                        Log.i("Epg", "ready " + map.size() + " keys");
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t2) {
+                    Log.w("Epg", "refresh failed: " + t2);
                 } finally {
                     synchronized (Epg.class) {
                         busy = false;
@@ -114,62 +121,73 @@ public class Epg {
         t.start();
     }
 
-    // ---------- 下载 ----------
+    // ---------- 下载 + 解析 ----------
 
-    private static InputStream open() {
+    /** 逐个源拉取并解析进同一张表，任意一路失败不影响另一路 */
+    private static HashMap<String, Item> fetch() {
+        HashMap<String, Item> out = new HashMap<String, Item>();
+        long now = System.currentTimeMillis();
+        int ok = 0;
         for (int i = 0; i < URLS.length; i++) {
+            InputStream in = null;
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(URLS[i]).openConnection();
-                c.setConnectTimeout(12000);
-                c.setReadTimeout(25000);
-                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 4.3) JianYue");
-                c.setInstanceFollowRedirects(true);
-                if (c.getResponseCode() != 200) {
-                    c.disconnect();
-                    continue;
+                in = open(URLS[i]);
+                if (in != null) {
+                    parse(in, out, now);
+                    ok++;
                 }
-                BufferedInputStream raw = new BufferedInputStream(c.getInputStream(), 16384);
-                raw.mark(2);
-                int b0 = raw.read();
-                int b1 = raw.read();
-                raw.reset();
-                if (b0 == 0x1f && b1 == 0x8b) {
-                    return new GZIPInputStream(raw, 16384);
+            } catch (Throwable t) {
+                Log.w("Epg", "source " + i + " failed: " + t);
+            } finally {
+                if (in != null) {
+                    try {
+                        in.close();
+                    } catch (Throwable ignored) {
+                    }
                 }
-                return raw;
-            } catch (Throwable ignored) {
             }
         }
-        return null;
+        return ok > 0 ? out : null;
     }
 
-    // ---------- 解析 ----------
+    private static InputStream open(String url) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(12000);
+            c.setReadTimeout(25000);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 4.3) JianYue");
+            c.setInstanceFollowRedirects(true);
+            if (c.getResponseCode() != 200) {
+                c.disconnect();
+                return null;
+            }
+            BufferedInputStream raw = new BufferedInputStream(c.getInputStream(), 16384);
+            raw.mark(2);
+            int b0 = raw.read();
+            int b1 = raw.read();
+            raw.reset();
+            if (b0 == 0x1f && b1 == 0x8b) {
+                return new GZIPInputStream(raw, 16384);
+            }
+            return raw;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
-    private static void parse(InputStream in) throws Exception {
+    private static void parse(InputStream in, HashMap<String, Item> out, long now) throws Exception {
         XmlPullParserFactory f = XmlPullParserFactory.newInstance();
         f.setNamespaceAware(false);
         XmlPullParser p = f.newPullParser();
         p.setInput(in, null);
 
-        HashMap<String, Item> out = new HashMap<String, Item>();
-        HashMap<String, String> names = new HashMap<String, String>();
-        long now = System.currentTimeMillis();
-
-        String curCh = null;
         String inCh = null;
         long start = 0, stop = 0;
         int event = p.getEventType();
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG) {
                 String tag = p.getName();
-                if (tag.equals("channel")) {
-                    curCh = norm(p.getAttributeValue(null, "id"));
-                } else if (tag.equals("display-name") && curCh != null) {
-                    String dn = p.nextText();
-                    if (dn != null) {
-                        names.put(curCh, dn.trim());
-                    }
-                } else if (tag.equals("programme")) {
+                if (tag.equals("programme")) {
                     inCh = norm(p.getAttributeValue(null, "channel"));
                     start = parseTime(p.getAttributeValue(null, "start"));
                     stop = parseTime(p.getAttributeValue(null, "stop"));
@@ -179,49 +197,30 @@ public class Epg {
                         title = p.nextText();
                     } catch (Throwable ignored) {
                     }
-                    if (title != null && inCh.length() > 0 && stop > now - 3600000L
-                            && start < now + 18 * 3600000L) {
-                        merge(out, inCh, title.trim(), start, stop, now);
+                    String t = title == null ? null : title.trim();
+                    if (t != null && t.length() > 0 && inCh.length() > 0 && stop > start
+                            && stop > now - 3600000L && start < now + 18 * 3600000L
+                            && stop - start < 12 * 3600000L && !junk(t)) {
+                        merge(out, inCh, t, start, stop, now);
                     }
                     inCh = null;
                 }
             }
             try {
                 event = p.next();
-            } catch (Throwable t) {
+            } catch (Throwable t2) {
                 break;
             }
         }
-        // 同一份数据注册别名键：CCTV5PLUS -> CCTV5+、去 4K 后缀等
-        Iterator<String> ai = new ArrayList<String>(out.keySet()).iterator();
-        while (ai.hasNext()) {
-            String id = ai.next();
-            Item item = out.get(id);
-            String a = alias(id);
-            if (!out.containsKey(a)) {
-                out.put(a, item);
-            }
-        }
+    }
 
-        // 频道名也注册一份，m3u 里 tvg-id 缺失时可退化匹配
-        Iterator<String> it = names.keySet().iterator();
-        while (it.hasNext()) {
-            String id = it.next();
-            Item item = out.get(id);
-            if (item != null) {
-                String dn = names.get(id);
-                if (dn != null && !out.containsKey(norm(dn))) {
-                    out.put(norm(dn), item);
-                }
-                if (dn != null && !out.containsKey(alias(dn))) {
-                    out.put(alias(dn), item);
-                }
+    private static boolean junk(String title) {
+        for (int i = 0; i < JUNK.length; i++) {
+            if (title.indexOf(JUNK[i]) >= 0) {
+                return true;
             }
         }
-        synchronized (Epg.class) {
-            map = out;
-            fetchedAt = now;
-        }
+        return false;
     }
 
     private static void merge(HashMap<String, Item> out, String id, String title, long start,
@@ -232,7 +231,8 @@ public class Epg {
             out.put(id, it);
         }
         if (start <= now && stop > now) {
-            if (it.title == null || stop - start < (it.stop - it.start) + 1) {
+            // 开播更晚的优先：源里常见一个大时段包住几档小节目，取更贴近现在的那条
+            if (it.title == null || start > it.start) {
                 it.title = title;
                 it.start = start;
                 it.stop = stop;
@@ -273,6 +273,64 @@ public class Epg {
         }
     }
 
+    /** 台名归一：去空格/连字符、PLUS 转 +、去 4K 后缀，注册成额外的查表键 */
+    private static void buildAliases(HashMap<String, Item> out) {
+        ArrayList<String> keys = new ArrayList<String>(out.keySet());
+        for (int i = 0; i < keys.size(); i++) {
+            String k = keys.get(i);
+            Item it = out.get(k);
+            String a = alias(k);
+            if (!out.containsKey(a)) {
+                out.put(a, it);
+            }
+            String b = strip4k(k);
+            if (b != null && !out.containsKey(b)) {
+                out.put(b, it);
+            }
+        }
+    }
+
+    private static String alias(String s) {
+        return norm(s).replace("PLUS", "+");
+    }
+
+    /** 4K 频道对到同名的标清台（北京卫视4K -> 北京卫视） */
+    private static String strip4k(String s) {
+        String n = alias(s);
+        if (n.endsWith("4K") && n.length() > 4) {
+            return n.substring(0, n.length() - 2);
+        }
+        return null;
+    }
+
+    private static ArrayList<String> candidates(String s) {
+        ArrayList<String> list = new ArrayList<String>(3);
+        if (s == null || s.length() == 0) {
+            return list;
+        }
+        String a = norm(s);
+        if (a.length() == 0) {
+            return list;
+        }
+        list.add(a);
+        String b = alias(s);
+        if (!list.contains(b)) {
+            list.add(b);
+        }
+        String c = strip4k(s);
+        if (c != null && !list.contains(c)) {
+            list.add(c);
+        }
+        return list;
+    }
+
+    private static String norm(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace(" ", "").replace("-", "").toUpperCase();
+    }
+
     // ---------- 缓存 ----------
 
     private static File cacheFile(Context ctx) {
@@ -284,11 +342,12 @@ public class Epg {
         try {
             fos = new FileOutputStream(cacheFile(ctx));
             OutputStreamWriter w = new OutputStreamWriter(fos, "UTF-8");
+            HashMap<String, Item> m = map;
             w.write("v1\t" + fetchedAt + "\n");
-            Iterator<String> it = map.keySet().iterator();
+            Iterator<String> it = m.keySet().iterator();
             while (it.hasNext()) {
                 String id = it.next();
-                Item i = map.get(id);
+                Item i = m.get(id);
                 if (i.title == null && i.nextTitle == null) {
                     continue;
                 }
@@ -357,23 +416,6 @@ public class Epg {
 
     private static String unesc(String s) {
         return s == null || s.length() == 0 ? null : s;
-    }
-
-    /** 台名归一：去空格/连字符、PLUS 转 +、去 4K 后缀 */
-    private static String alias(String s) {
-        String n = norm(s);
-        n = n.replace("PLUS", "+");
-        if (n.endsWith("4K") && n.length() > 2) {
-            n = n.substring(0, n.length() - 2);
-        }
-        return n;
-    }
-
-    private static String norm(String s) {
-        if (s == null) {
-            return "";
-        }
-        return s.replace(" ", "").replace("-", "").toUpperCase();
     }
 
 }
