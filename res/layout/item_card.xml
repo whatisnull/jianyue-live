@@ -94,4 +94,17 @@
         android:textColor="@color/text"
         android:textSize="15sp"
         android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/prog"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:paddingBottom="8dp"
+        android:paddingLeft="8dp"
+        android:paddingRight="8dp"
+        android:singleLine="true"
+        android:textColor="@color/dim"
+        android:textSize="11sp"
+        android:visibility="gone" />
 </LinearLayout>

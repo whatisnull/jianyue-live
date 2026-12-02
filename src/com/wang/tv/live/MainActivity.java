@@ -168,6 +168,13 @@ public class MainActivity extends Activity {
         channelAdapter = new ChannelAdapter();
         groupList.setAdapter(groupAdapter);
         grid.setAdapter(channelAdapter);
+        Epg.load(this, new Runnable() {
+            public void run() {
+                if (channelAdapter != null) {
+                    channelAdapter.notifyDataSetChanged();
+                }
+            }
+        });
 
         groupList.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
@@ -794,6 +801,16 @@ public class MainActivity extends Activity {
                 v = getLayoutInflater().inflate(R.layout.item_card, parent, false);
             }
             Channel c = current.get(p);
+            TextView prog = (TextView) v.findViewById(R.id.prog);
+            Epg.Item ep = Epg.get(c);
+            if (prog != null) {
+                if (ep != null && ep.title != null) {
+                    prog.setText(ep.title);
+                    prog.setVisibility(View.VISIBLE);
+                } else {
+                    prog.setVisibility(View.GONE);
+                }
+            }
             TextView name = (TextView) v.findViewById(R.id.name);
             TextView ini = (TextView) v.findViewById(R.id.ini);
             TextView no = (TextView) v.findViewById(R.id.no);

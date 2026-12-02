@@ -11,6 +11,8 @@ public class Channel {
     public final String name;
     public final String url;
     public final String group;
+    /** m3u 里的 tvg-id，用来对 EPG 节目单 */
+    public String tvgId;
     public final ArrayList<String> urls = new ArrayList<String>();
     public int number;
 

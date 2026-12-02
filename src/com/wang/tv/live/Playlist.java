@@ -59,6 +59,7 @@ public class Playlist {
             String line;
             String group = "其他";
             String pendingName = null;
+            String pendingTvg = null;
             while ((line = br.readLine()) != null) {
                 line = line.trim();
                 if (line.length() == 0) {
@@ -69,6 +70,7 @@ public class Playlist {
                     if (g != null && g.length() > 0) {
                         group = prettyGroup(g);
                     }
+                    pendingTvg = attr(line, "tvg-id");
                     int comma = line.lastIndexOf(',');
                     if (comma >= 0 && comma < line.length() - 1) {
                         pendingName = line.substring(comma + 1).trim();
@@ -76,8 +78,9 @@ public class Playlist {
                 } else if (line.startsWith("#")) {
                     // 其它标签忽略
                 } else if (pendingName != null) {
-                    add(group, pendingName, line);
+                    add(group, pendingName, line, pendingTvg);
                     pendingName = null;
+                    pendingTvg = null;
                 }
             }
         } catch (Throwable t) {
@@ -85,6 +88,10 @@ public class Playlist {
     }
 
     private void add(String group, String name, String url) {
+        add(group, name, url, null);
+    }
+
+    private void add(String group, String name, String url, String tvgId) {
         if (!SHOW_4K && group.contains("4K")) {
             return;
         }
@@ -106,6 +113,9 @@ public class Playlist {
             }
         }
         Channel ch = new Channel(name, url, group);
+        if (tvgId != null && tvgId.length() > 0 && !"0".equals(tvgId)) {
+            ch.tvgId = tvgId;
+        }
         ch.number = list.size() + 1;
         list.add(ch);
     }
