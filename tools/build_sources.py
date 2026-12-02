@@ -31,8 +31,8 @@ CACHE = os.path.join(ROOT, "tools", ".cache")
 # 只给这两个分组补源：4K8K 和历年春晚在 App 里默认隐藏，补了也用不上
 GROUPS = ("央视IPV4", "卫视IPV4")
 MAX_BACKUP = 3
-PROBE_TIMEOUT = 4.0
-PROBE_WORKERS = 32
+PROBE_TIMEOUT = 6.0
+PROBE_WORKERS = 16   # 并发太高会被 CDN 限流，误判成死源
 UA = "Mozilla/5.0 (Linux; Android 4.3) JianYue"
 
 UPSTREAM = [
@@ -118,7 +118,15 @@ def host(url):
 
 
 def probe(url):
-    """打开取前 1KB，返回 (url, 耗时秒, 是否可用)"""
+    """打开取前 1KB，失败再等 0.6s 重试一次（限流造成的假死很常见）"""
+    r = probe_once(url)
+    if not r[2]:
+        time.sleep(0.6)
+        r = probe_once(url)
+    return r
+
+
+def probe_once(url):
     t0 = time.time()
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": "bytes=0-1024"})
