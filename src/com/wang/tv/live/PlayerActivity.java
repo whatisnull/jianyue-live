@@ -100,6 +100,16 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private boolean sheetVisible = false;
     private long okDownAt = 0L;
     private long sheetOpenedAt = 0L;
+    /** 浮层打开后 5 秒没有按键就自动收起，别一直压在画面上 */
+    private static final long SHEET_IDLE_MS = 5000L;
+    private final Runnable sheetAutoHide = new Runnable() {
+        public void run() {
+            if (sheetVisible) {
+                Log.i("JianYue", "sheet auto-hide (idle 5s)");
+                hideSheet();
+            }
+        }
+    };
 
     private static final class Header {
         final String text;
@@ -818,6 +828,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         h.removeCallbacks(hideInfo);
         sheet.setTranslationY(0f);
         sheet.setVisibility(View.VISIBLE);
+        resetSheetTimer();
 
         // 打开即：焦点在分类行（左右直接换分类），下面的列表先定位到当前内容
         tabMode = true;
@@ -852,6 +863,13 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         });
     }
 
+    private void resetSheetTimer() {
+        h.removeCallbacks(sheetAutoHide);
+        if (sheetVisible) {
+            h.postDelayed(sheetAutoHide, SHEET_IDLE_MS);
+        }
+    }
+
     private void hideSheet() {
         if (!sheetVisible) {
             return;
@@ -859,6 +877,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         Log.i("JianYue", "hide sheet from " + android.util.Log.getStackTraceString(new Throwable())
                 .split("\n")[1].trim());
         sheetVisible = false;
+        h.removeCallbacks(sheetAutoHide);
         sCards.clearFocus();
         sTabs.clearFocus();
         sheet.clearAnimation();
@@ -937,11 +956,21 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     /** 卡片行内左右移动一格；到头就停住，绝不把焦点交给上面的分类行 */
     private void moveCard(int dir) {
+        moveFrom(getCurrentFocus(), dir);
+    }
+
+    /**
+     * 从指定卡片往 dir 方向走一格。
+     *
+     * 只认「卡片在 sCards 里的下标 ± 1」，不依赖框架的几何焦点搜索 —— 在 4.3 和 11 上，
+     * 卡片多到超出屏幕、且部分卡片被 ScrollView 裁掉时，默认焦点搜索会挑到隔好几张的卡片，
+     * 表现就是「按一次右，焦点却跑到第三个上去」。
+     */
+    private void moveFrom(View cur, int dir) {
         int total = sCards.getChildCount();
         if (total == 0) {
             return;
         }
-        View cur = getCurrentFocus();
         int k = -1;
         for (int i = 0; i < total; i++) {
             if (sCards.getChildAt(i) == cur) {
@@ -956,7 +985,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         Log.i("JianYue", "moveCard dir=" + dir + " from=" + k + "/" + total
                 + " cur=" + (cur == null ? "null" : cur.getClass().getSimpleName()));
         if (nxt < 0 || nxt >= total) {
-            return;
+            if (sTab != 2) {
+                return;                          // 节目单 / 视频源：到头就停
+            }
+            nxt = (nxt + total) % total;         // 全部频道：首尾相接，循环走
         }
         final View v = sCards.getChildAt(nxt);
         v.requestFocus();
@@ -965,6 +997,35 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 scrollCardIntoView(v);
             }
         });
+    }
+
+    /** 每张卡片自己吃下左右键：不管在哪个系统版本上，都按数组下标走，跳不过去也乱不了 */
+    private void bindCardKeys(View v) {
+        v.setOnKeyListener(new View.OnKeyListener() {
+            public boolean onKey(View x, int code, KeyEvent e) {
+                if (!tabMode
+                        && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                    if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                        moveFrom(x, code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
+                    }
+                    return true;   // 抬起也吞掉，别让框架的焦点搜索再插一脚
+                }
+                return false;
+            }
+        });
+    }
+
+    /** 给相邻卡片写死 nextFocus 关系，框架搜索也只能一格一格走 */
+    private void wireCardFocus() {
+        int n = sCards.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View v = sCards.getChildAt(i);
+            if (v.getId() == View.NO_ID) {
+                v.setId(View.generateViewId());
+            }
+            v.setNextFocusLeftId(i > 0 ? sCards.getChildAt(i - 1).getId() : v.getId());
+            v.setNextFocusRightId(i + 1 < n ? sCards.getChildAt(i + 1).getId() : v.getId());
+        }
     }
 
     /** 定位到当前：节目单→正在播那档，视频源→正在使用的源，全部频道→正在播的台 */
@@ -1114,6 +1175,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         }
+        wireCardFocus();
         setCardsFocusable(!tabMode);
     }
 
@@ -1184,6 +1246,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         });
+        bindCardKeys(v);
         return v;
     }
 
@@ -1269,15 +1332,83 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         });
+        bindCardKeys(v);
         sCards.addView(v);
     }
 
+    /** 每发起一次新的滚动就自增，旧的动画帧见到序号变了就自己退出，避免多个动画互相拉扯 */
+    private int scrollSeq;
+
+    /**
+     * 把卡片滚进视野。
+     *
+     * 原来是每张卡片都 smoothScrollTo(card.left - 20dp)：一来已经完整可见的卡片也要被顶到左边距，
+     * 整条列表跟着左右晃；二来连续按键时上一次平滑滚动没走完就被覆盖，画面一顿一顿。
+     * 现在：完整可见就不动；真要动才做一次 90~200ms 的 cubic ease-out；跨屏就直接跳位，不做长动画。
+     */
     private void scrollCardIntoView(View v) {
-        int dst = v.getLeft() - dp(20);
+        if (v == null) {
+            return;
+        }
+        int width = sScroll.getWidth();
+        if (width <= 0) {
+            return;
+        }
+        int pad = dp(24);
+        int cur = sScroll.getScrollX();
+        int left = v.getLeft();
+        int right = v.getRight();
+        if (left >= cur + pad && right <= cur + width - pad) {
+            return;   // 整张卡片已经在视野内，不动，避免整条列表无谓晃动
+        }
+        int dst;
+        if (Math.abs(cur - left) > width) {
+            // 距离很远（通常是刚从分类行跳到当前内容）：贴到左侧留白，右边才有"后面还有什么"的信息
+            dst = (left >= cur) ? left - pad : right - width + pad;
+        } else if (right > cur + width - pad) {
+            dst = right - width + pad;        // 往右走：只滚一张卡的量，卡片停在右侧留白处
+        } else {
+            dst = left - pad;                 // 往左走：只滚一张卡的量，卡片停在左侧留白处
+        }
+        int max = Math.max(0, sCards.getWidth() - width);
         if (dst < 0) {
             dst = 0;
         }
-        sScroll.smoothScrollTo(dst, 0);
+        if (dst > max) {
+            dst = max;
+        }
+        scrollToX(dst);
+    }
+
+    private void scrollToX(final int dst) {
+        final int from = sScroll.getScrollX();
+        if (from == dst) {
+            return;
+        }
+        final int seq = ++scrollSeq;
+        int width = Math.max(1, sScroll.getWidth());
+        if (Math.abs(dst - from) > width * 2) {
+            sScroll.scrollTo(dst, 0);        // 跨屏归位（切分类时）：直接跳，别做跨越整屏的动画
+            return;
+        }
+        final long start = android.os.SystemClock.uptimeMillis();
+        final int dist = Math.abs(dst - from);
+        final long dur = Math.min(200L, 90L + dist / 4);
+        h.post(new Runnable() {
+            public void run() {
+                if (seq != scrollSeq) {
+                    return;
+                }
+                float t = (android.os.SystemClock.uptimeMillis() - start) / (float) dur;
+                if (t >= 1f) {
+                    sScroll.scrollTo(dst, 0);
+                    return;
+                }
+                float e = 1f - (1f - t) * (1f - t) * (1f - t);   // cubic ease-out
+                sScroll.scrollTo(Math.round(from + (dst - from) * e), 0);
+                h.postDelayed(this, 16);
+            }
+        });
     }
 
     private void onCardClick(Object o) {
@@ -1339,6 +1470,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         int code = ev.getKeyCode();
+
+        if (sheetVisible && ev.getAction() == KeyEvent.ACTION_DOWN) {
+            resetSheetTimer();   // 有操作就重新数 5 秒
+        }
 
         if (sheetVisible && sheet.getVisibility() != View.VISIBLE) {
             Log.i("JianYue", "sheet state reset (ghost)");
