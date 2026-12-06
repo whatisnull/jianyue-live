@@ -868,21 +868,53 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         updateTabs();
         buildCards();
         if (focusCard) {
+            final int tab = t;
             sCards.post(new Runnable() {
                 public void run() {
-                    focusFirstCard();
+                    focusTabCard(tab);
                 }
             });
         }
         Log.i("JianYue", "sheet tab -> " + t + " cards=" + sCards.getChildCount());
     }
 
-    private void focusFirstCard() {
-        if (sCards.getChildCount() == 0) {
+    /** 定位到当前：节目单→正在播那档，视频源→正在使用的源 */
+    private void focusTabCard(int tab) {
+        int total = sCards.getChildCount();
+        if (total == 0) {
             return;
         }
-        int k = sCurCard >= 0 && sCurCard < sCards.getChildCount() ? sCurCard : 0;
-        sCards.getChildAt(k).requestFocus();
+        int k;
+        if (tab == 1) {
+            k = srcIdx >= 0 && srcIdx < total ? srcIdx : 0;
+        } else {
+            k = sCurCard >= 0 && sCurCard < total ? sCurCard : firstNotPast(total);
+        }
+        final View v = sCards.getChildAt(k);
+        v.requestFocus();
+        sScroll.post(new Runnable() {
+            public void run() {
+                scrollCardIntoView(v);
+            }
+        });
+        Log.i("JianYue", "focus tab " + tab + " card " + k + "/" + total
+                + " focused=" + v.isFocused());
+    }
+
+    /** 节目单没有“正在播”时的兜底：第一条还没播完的节目 */
+    private int firstNotPast(int total) {
+        for (int i = 0; i < total; i++) {
+            View v = sCards.getChildAt(i);
+            Object tag = v.getTag();
+            if (tag instanceof Long && ((Long) tag) > System.currentTimeMillis()) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private void focusFirstCard() {
+        focusTabCard(sTab);
     }
 
     private void buildCards() {
@@ -907,7 +939,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     boolean past = pr.stop <= now;
                     String span = fmt.format(new Date(pr.start)) + "-" + fmt.format(new Date(pr.stop));
                     addCard(pr.title, span, live ? "正在播" : (past ? "已播" : null),
-                            live, past, null);
+                            live, past, pr);
                     if (live) {
                         sCurCard = sCards.getChildCount() - 1;
                     }
@@ -968,6 +1000,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         t2.setEllipsize(android.text.TextUtils.TruncateAt.END);
         v.addView(t2);
 
+        v.setTag(Long.valueOf(payload instanceof Epg.Prog ? ((Epg.Prog) payload).stop : 0L));
         v.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) {
                 onCardClick(payload);
@@ -1154,8 +1187,27 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             return true;
         }
 
-        // 浮层展开时：左右移动焦点（分类行上左右即切分类），避免误切台
+        // 浮层展开时：分类行左右切分类并立即定位当前；卡片行上下移动
         if (sheetVisible) {
+            if (sTabs.hasFocus()) {
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    selectTab(sTab == 0 ? 1 : 0, true);
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    selectTab(sTab == 0 ? 1 : 0, true);
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN
+                        || code == KeyEvent.KEYCODE_DPAD_CENTER
+                        || code == KeyEvent.KEYCODE_ENTER) {
+                    focusTabCard(sTab);
+                    return true;
+                }
+            } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                sTabViews[sTab].requestFocus();
+                return true;
+            }
             return super.onKeyDown(code, ev);
         }
 
