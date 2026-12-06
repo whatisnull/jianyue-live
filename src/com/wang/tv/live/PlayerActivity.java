@@ -1,6 +1,8 @@
 package com.wang.tv.live;
 
+import android.graphics.Bitmap;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
@@ -26,12 +28,14 @@ import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.GridView;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.text.SimpleDateFormat;
+import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Date;
@@ -86,7 +90,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private LinearLayout sheet, sTabs, sCards;
     private HorizontalScrollView sScroll;
     private TextView sName, sMeta;
-    private final TextView[] sTabViews = new TextView[2];
+    private final TextView[] sTabViews = new TextView[3];
     private int sTab = 0;
     private int sCurCard = -1;
     private boolean sheetVisible = false;
@@ -199,7 +203,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         sMeta = (TextView) findViewById(R.id.s_meta);
         sTabViews[0] = (TextView) findViewById(R.id.s_tab0);
         sTabViews[1] = (TextView) findViewById(R.id.s_tab1);
-        for (int i = 0; i < 2; i++) {
+        sTabViews[2] = (TextView) findViewById(R.id.s_tab2);
+        for (int i = 0; i < 3; i++) {
             final int k = i;
             sTabViews[i].setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 public void onFocusChange(View v, boolean has) {
@@ -214,6 +219,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 }
             });
         }
+        // 启动直接进播放页，频道列表页不会再被打开，节目单必须在这里触发一次
+        Epg.load(this, null);
         Epg.addHook(new Runnable() {
             public void run() {
                 if (!sheetVisible) {
@@ -855,13 +862,13 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     /* ---------------- 浮层：顶部分类 + 横向卡片 ---------------- */
 
     private void updateTabs() {
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 3; i++) {
             sTabViews[i].setSelected(i == sTab);
         }
     }
 
     private void selectTab(int t, boolean focusCard) {
-        if (t < 0 || t > 1) {
+        if (t < 0 || t > 2) {
             return;
         }
         sTab = t;
@@ -887,6 +894,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         int k;
         if (tab == 1) {
             k = srcIdx >= 0 && srcIdx < total ? srcIdx : 0;
+        } else if (tab == 2) {
+            k = flatIndex();
+            if (k < 0 || k >= total) {
+                k = 0;
+            }
         } else {
             k = sCurCard >= 0 && sCurCard < total ? sCurCard : firstNotPast(total);
         }
@@ -899,6 +911,22 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         });
         Log.i("JianYue", "focus tab " + tab + " card " + k + "/" + total
                 + " focused=" + v.isFocused());
+    }
+
+    /** 当前频道在「全部频道」平铺列表里的序号 */
+    private int flatIndex() {
+        try {
+            List<String> gs = playlist.groups();
+            int n = 0;
+            for (int g = 0; g < gs.size(); g++) {
+                if (g == groupIndex) {
+                    return n + idx;
+                }
+                n += playlist.channelsOf(g).size();
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
     }
 
     /** 节目单没有“正在播”时的兜底：第一条还没播完的节目 */
@@ -945,15 +973,28 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     }
                 }
             }
-        } else {
+        } else if (sTab == 1) {
             int n = c.sourceCount();
             for (int i = 0; i < n; i++) {
                 String host = hostOf(c.urlAt(i));
                 addCard("源 " + (i + 1), host, i == srcIdx ? "当前" : null, i == srcIdx, false,
                         new SSrc(i, "源 " + (i + 1), host, i == srcIdx));
             }
-            addCard("全部频道", "按分类浏览，共 " + playlist.all().size() + " 台", null, false,
-                    false, new SAct("全部频道", ""));
+        } else {
+            // 全部频道：按分类顺序平铺成一行，左右滑动切换，当前台高亮
+            List<String> gs = playlist.groups();
+            for (int g = 0; g < gs.size(); g++) {
+                ArrayList<Channel> gl = playlist.channelsOf(g);
+                for (int i = 0; i < gl.size(); i++) {
+                    Channel ch = gl.get(i);
+                    boolean here = (g == groupIndex && i == idx);
+                    Epg.Item it = Epg.get(ch);
+                    addChannelCard(ch, here, it == null ? null : it.title);
+                    if (here) {
+                        sCurCard = sCards.getChildCount() - 1;
+                    }
+                }
+            }
         }
     }
 
@@ -1016,6 +1057,91 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         sCards.addView(v);
     }
 
+    /** 「全部频道」卡片：台标 + 台名 + 当前节目 */
+    private void addChannelCard(final Channel c, boolean here, String prog) {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.HORIZONTAL);
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        v.setPadding(dp(10), dp(8), dp(10), dp(8));
+        v.setBackgroundResource(R.drawable.sheet_card_sel);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(196), dp(74));
+        lp.rightMargin = dp(10);
+        v.setLayoutParams(lp);
+        v.setFocusable(true);
+        v.setFocusableInTouchMode(true);
+
+        // 台标
+        Bitmap bm = Logos.get(this, c.name);
+        if (bm != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bm);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(dp(34), dp(34));
+            ip.rightMargin = dp(9);
+            iv.setLayoutParams(ip);
+            if (Logos.isDark(this, c.name)) {
+                iv.setBackgroundResource(R.drawable.logo_plate);
+                int pad = dp(3);
+                iv.setPadding(pad, pad, pad, pad);
+            }
+            v.addView(iv);
+        } else {
+            TextView ini = new TextView(this);
+            ini.setText(c.name.replace("CCTV", "").replace("cctv", ""));
+            ini.setTextColor(getResources().getColor(R.color.dim));
+            ini.setTextSize(13);
+            ini.setGravity(Gravity.CENTER);
+            ini.setSingleLine(true);
+            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(dp(34), dp(34));
+            ip.rightMargin = dp(9);
+            ini.setLayoutParams(ip);
+            ini.setBackgroundResource(R.drawable.sheet_card);
+            v.addView(ini);
+        }
+
+        // 台名 + 当前节目
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView t1 = new TextView(this);
+        t1.setText(here ? c.name : c.name);
+        t1.setTextColor(getResources().getColor(here ? R.color.accent : R.color.text));
+        t1.setTextSize(13);
+        t1.setTypeface(null, android.graphics.Typeface.BOLD);
+        t1.setSingleLine(true);
+        t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(t1);
+
+        TextView t2 = new TextView(this);
+        t2.setText(here ? "正在播 · " + (prog == null ? "暂无节目单" : prog)
+                : (prog == null ? "暂无节目单" : prog));
+        t2.setTextColor(getResources().getColor(here ? R.color.accent : R.color.dim));
+        t2.setTextSize(10);
+        t2.setSingleLine(true);
+        t2.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t2.setPadding(0, dp(3), 0, 0);
+        col.addView(t2);
+
+        v.addView(col);
+
+        v.setTag(Long.valueOf(0L));
+        v.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                onCardClick(c);
+            }
+        });
+        v.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            public void onFocusChange(View x, boolean has) {
+                if (has) {
+                    scrollCardIntoView(x);
+                }
+            }
+        });
+        sCards.addView(v);
+    }
+
     private void scrollCardIntoView(View v) {
         int dst = v.getLeft() - dp(20);
         if (dst < 0) {
@@ -1054,7 +1180,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         if (o instanceof SAct) {
             if ("全部频道".equals(((SAct) o).title)) {
                 hideSheet();
-                showPanel();
+                startActivity(new Intent(this, MainActivity.class));
             }
         }
     }
@@ -1191,11 +1317,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         if (sheetVisible) {
             if (sTabs.hasFocus()) {
                 if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
-                    selectTab(sTab == 0 ? 1 : 0, true);
+                    selectTab((sTab + 2) % 3, true);
                     return true;
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    selectTab(sTab == 0 ? 1 : 0, true);
+                    selectTab((sTab + 1) % 3, true);
                     return true;
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_DOWN

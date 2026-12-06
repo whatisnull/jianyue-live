@@ -12,7 +12,7 @@ public class SplashActivity extends Activity {
             if (AboutActivity.shouldShow(this)) {
                 startActivity(new Intent(this, AboutActivity.class));
             } else {
-                startActivity(new Intent(this, MainActivity.class));
+                startActivity(new Intent(this, PlayerActivity.class));
             }
         } catch (Throwable ignored) {
         }

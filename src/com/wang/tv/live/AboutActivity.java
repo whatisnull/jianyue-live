@@ -81,7 +81,7 @@ public class AboutActivity extends Activity {
     private void markShown() {
         try {
             SharedPreferences sp = getSharedPreferences("tv_live", MODE_PRIVATE);
-            sp.edit().putInt("about_ver", verCode()).commit();
+            sp.edit().putBoolean("about_done", true).putInt("about_ver", verCode()).commit();
         } catch (Throwable ignored) {
         }
     }
@@ -97,13 +97,12 @@ public class AboutActivity extends Activity {
         }
     }
 
-    /** 是否需要展示：没展示过，或版本变了 */
+    /** 是否需要展示：只在首次安装 */
     public static boolean shouldShow(Activity a) {
         try {
             SharedPreferences sp = a.getSharedPreferences("tv_live", MODE_PRIVATE);
-            int shown = sp.getInt("about_ver", -1);
-            PackageInfo pi = a.getPackageManager().getPackageInfo(a.getPackageName(), 0);
-            return shown != pi.versionCode;
+            // 只在首次安装时介绍一次，之后升级/重开都不再打扰
+            return !sp.getBoolean("about_done", false);
         } catch (Throwable t) {
             return false;
         }
@@ -122,13 +121,8 @@ public class AboutActivity extends Activity {
         h.removeCallbacks(autoClose);
         try {
             if (!manual) {
-                Intent i;
-                if (boot) {
-                    i = new Intent(this, PlayerActivity.class);
-                    i.putExtra("boot", true);
-                } else {
-                    i = new Intent(this, MainActivity.class);
-                }
+                Intent i = new Intent(this, PlayerActivity.class);
+                i.putExtra("boot", true);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 startActivity(i);
             }

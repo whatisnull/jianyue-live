@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">简约直播</string>
     <string name="hint">方向键选择 · OK 播放 · 长按 OK 收藏/取消 · 数字键直选</string>
+    <string name="a11y_desc">开机后自动进入简约直播播放页（不改变系统桌面）</string>
 </resources>
