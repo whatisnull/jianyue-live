@@ -94,6 +94,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private int sTab = 0;
     /** 分类行是否处于“浏览分类”模式（焦点始终留在卡片行，用代码控制） */
     private boolean tabMode;
+    /** 面板交互序号：任何一次切分类/开合面板都会 +1，过期的 post 一律作废，避免焦点被抢 */
+    private int uiSeq;
     private int sCurCard = -1;
     private boolean sheetVisible = false;
     private long okDownAt = 0L;
@@ -817,13 +819,14 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         sheet.setTranslationY(0f);
         sheet.setVisibility(View.VISIBLE);
 
-        updateTabs();
         // 打开即：焦点在分类行（左右直接换分类），下面的列表先定位到当前内容
         tabMode = true;
-        buildCards();
         updateTabs();
+        buildCards();
+        setCardsFocusable(false);
         sTabs.requestFocus();
         scrollToCurrent();
+        final int seq = ++uiSeq;
 
         // 4.3 上 translate 属性动画不可靠（会把面板停在屏幕外），改用透明度动画
         sheet.clearAnimation();
@@ -834,7 +837,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
         sCards.post(new Runnable() {
             public void run() {
+                if (seq != uiSeq) {
+                    return;
+                }
                 if (tabMode) {
+                    setCardsFocusable(false);
                     sTabs.requestFocus();
                     scrollToCurrent();
                 }
@@ -888,13 +895,17 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             return;
         }
         sTab = t;
+        tabMode = !enterCards;
         updateTabs();
         buildCards();
+        setCardsFocusable(enterCards);
+        final int seq = ++uiSeq;
         if (enterCards) {
-            tabMode = false;
-            updateTabs();
             sCards.post(new Runnable() {
                 public void run() {
+                    if (seq != uiSeq || tabMode) {
+                        return;   // 期间又切了分类/关了面板，这次进列表作废
+                    }
                     focusTabCard();
                 }
             });
@@ -905,6 +916,15 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         }
         Log.i("JianYue", "sheet tab -> " + t + " cards=" + sCards.getChildCount()
                 + " tabMode=" + tabMode);
+    }
+
+    /** 分类浏览时卡片只做视觉预览，一律不可聚焦：按键全交给分类行，焦点不会被列表抢走 */
+    private void setCardsFocusable(boolean on) {
+        for (int i = 0; i < sCards.getChildCount(); i++) {
+            View v = sCards.getChildAt(i);
+            v.setFocusable(on);
+            v.setFocusableInTouchMode(on);
+        }
     }
 
     /** 三个标签本身不参与焦点：焦点只落在分类行容器或卡片上，切换全靠按键代码 */
@@ -980,6 +1000,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         tabMode = false;
         updateTabs();
         setTabFocusable(false);
+        setCardsFocusable(true);
         int tab = sTab;
         int total = sCards.getChildCount();
         if (total == 0) {
@@ -1056,6 +1077,19 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                         sCurCard = sCards.getChildCount() - 1;
                     }
                 }
+                if (sCurCard < 0) {
+                    // EPG 在“现在”这一段没有数据：插一张「现在」锚点卡，
+                    // 保证节目单永远能定位到此刻，而不是滑到某个未来节目上
+                    int at = 0;
+                    for (int i = 0; i < day.size(); i++) {
+                        if (day.get(i).start <= now) {
+                            at = i + 1;
+                        }
+                    }
+                    addCardAt(at, "现在 " + fmt.format(new Date(now)), "此刻暂无节目单数据", "现在",
+                            true, false, null);
+                    sCurCard = at;
+                }
             }
         } else if (sTab == 1) {
             int n = c.sourceCount();
@@ -1080,10 +1114,22 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         }
+        setCardsFocusable(!tabMode);
     }
 
     private void addCard(String title, String sub, String tag, boolean accent, boolean dim,
                          final Object payload) {
+        sCards.addView(makeCard(title, sub, tag, accent, dim, payload));
+    }
+
+    private void addCardAt(int index, String title, String sub, String tag, boolean accent,
+                           boolean dim, final Object payload) {
+        sCards.addView(makeCard(title, sub, tag, accent, dim, payload),
+                Math.max(0, Math.min(index, sCards.getChildCount())));
+    }
+
+    private View makeCard(String title, String sub, String tag, boolean accent, boolean dim,
+                          final Object payload) {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -1138,7 +1184,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 }
             }
         });
-        sCards.addView(v);
+        return v;
     }
 
     /** 「全部频道」卡片：台标 + 台名 + 当前节目 */
@@ -1421,7 +1467,9 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             }
             if (code == KeyEvent.KEYCODE_DPAD_UP) {
                 tabMode = true;
+                uiSeq++;
                 updateTabs();
+                setCardsFocusable(false);
                 sTabs.requestFocus();
                 return true;
             }
