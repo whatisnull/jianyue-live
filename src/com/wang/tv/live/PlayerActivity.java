@@ -92,6 +92,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private TextView sName, sMeta;
     private final TextView[] sTabViews = new TextView[3];
     private int sTab = 0;
+    /** 分类行是否处于“浏览分类”模式（焦点始终留在卡片行，用代码控制） */
+    private boolean tabMode;
     private int sCurCard = -1;
     private boolean sheetVisible = false;
     private long okDownAt = 0L;
@@ -197,6 +199,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         pHint = (TextView) findViewById(R.id.p_hint);
         sheet = (LinearLayout) findViewById(R.id.sheet);
         sTabs = (LinearLayout) findViewById(R.id.s_tabs);
+        sTabs.setFocusable(true);
+        sTabs.setFocusableInTouchMode(true);
         sCards = (LinearLayout) findViewById(R.id.s_cards);
         sScroll = (HorizontalScrollView) findViewById(R.id.s_scroll);
         sName = (TextView) findViewById(R.id.s_name);
@@ -209,7 +213,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             sTabViews[i].setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 public void onFocusChange(View v, boolean has) {
                     if (has && sTab != k) {
-                        selectTab(k, false);
+                        selectTab(k, true);
                     }
                 }
             });
@@ -814,7 +818,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         sheet.setVisibility(View.VISIBLE);
 
         updateTabs();
+        tabMode = false;
         buildCards();
+        // 打开即把焦点放到当前内容上；分类行先锁掉，第一下左右就是在列表里滑
+        focusTabCard();
 
         // 4.3 上 translate 属性动画不可靠（会把面板停在屏幕外），改用透明度动画
         sheet.clearAnimation();
@@ -867,41 +874,104 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    private void selectTab(int t, boolean focusCard) {
+    /** 切分类：列表立刻重建；enterCards=true 时才把焦点放进列表 */
+    private void selectTab(int t, final boolean enterCards) {
         if (t < 0 || t > 2) {
             return;
         }
         sTab = t;
         updateTabs();
         buildCards();
-        if (focusCard) {
-            final int tab = t;
+        if (enterCards) {
+            tabMode = false;
             sCards.post(new Runnable() {
                 public void run() {
-                    focusTabCard(tab);
+                    focusTabCard();
+                }
+            });
+        } else {
+            // 仍在分类行上：重建后把焦点锚回分类行，并先把列表滚到“当前内容”给用户看
+            sTabs.requestFocus();
+            final View target = sCards.getChildAt(currentCardIndex());
+            sScroll.post(new Runnable() {
+                public void run() {
+                    if (target != null && target.getLeft() > 0) {
+                        scrollCardIntoView(target);
+                    }
+                    sTabs.requestFocus();
                 }
             });
         }
-        Log.i("JianYue", "sheet tab -> " + t + " cards=" + sCards.getChildCount());
+        Log.i("JianYue", "sheet tab -> " + t + " cards=" + sCards.getChildCount()
+                + " tabMode=" + tabMode);
     }
 
-    /** 定位到当前：节目单→正在播那档，视频源→正在使用的源 */
-    private void focusTabCard(int tab) {
+    /** 三个标签本身不参与焦点：焦点只落在分类行容器或卡片上，切换全靠按键代码 */
+    private void setTabFocusable(boolean on) {
+        for (int i = 0; i < 3; i++) {
+            sTabViews[i].setFocusable(false);
+            sTabViews[i].setFocusableInTouchMode(false);
+        }
+    }
+
+    /** 卡片行内左右移动一格；到头就停住，绝不把焦点交给上面的分类行 */
+    private void moveCard(int dir) {
         int total = sCards.getChildCount();
         if (total == 0) {
             return;
         }
-        int k;
-        if (tab == 1) {
-            k = srcIdx >= 0 && srcIdx < total ? srcIdx : 0;
-        } else if (tab == 2) {
-            k = flatIndex();
-            if (k < 0 || k >= total) {
-                k = 0;
+        View cur = getCurrentFocus();
+        int k = -1;
+        for (int i = 0; i < total; i++) {
+            if (sCards.getChildAt(i) == cur) {
+                k = i;
+                break;
             }
-        } else {
-            k = sCurCard >= 0 && sCurCard < total ? sCurCard : firstNotPast(total);
         }
+        if (k < 0) {
+            k = currentCardIndex() - dir;   // 下一格正好落到“当前内容”
+        }
+        int nxt = k + dir;
+        Log.i("JianYue", "moveCard dir=" + dir + " from=" + k + "/" + total
+                + " cur=" + (cur == null ? "null" : cur.getClass().getSimpleName()));
+        if (nxt < 0 || nxt >= total) {
+            return;
+        }
+        final View v = sCards.getChildAt(nxt);
+        v.requestFocus();
+        sScroll.post(new Runnable() {
+            public void run() {
+                scrollCardIntoView(v);
+            }
+        });
+    }
+
+    /** 定位到当前：节目单→正在播那档，视频源→正在使用的源，全部频道→正在播的台 */
+    /** 当前分类下“正在播/正在用”的那张卡片序号 */
+    private int currentCardIndex() {
+        int total = sCards.getChildCount();
+        if (total == 0) {
+            return 0;
+        }
+        if (sTab == 1) {
+            return srcIdx >= 0 && srcIdx < total ? srcIdx : 0;
+        }
+        if (sTab == 2) {
+            int k = flatIndex();
+            return (k < 0 || k >= total) ? 0 : k;
+        }
+        return sCurCard >= 0 && sCurCard < total ? sCurCard : firstNotPast(total);
+    }
+
+    private void focusTabCard() {
+        tabMode = false;
+        setTabFocusable(false);
+        int tab = sTab;
+        int total = sCards.getChildCount();
+        if (total == 0) {
+            return;
+        }
+        int k = currentCardIndex();
         final View v = sCards.getChildAt(k);
         v.requestFocus();
         sScroll.post(new Runnable() {
@@ -942,7 +1012,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void focusFirstCard() {
-        focusTabCard(sTab);
+        focusTabCard();
     }
 
     private void buildCards() {
@@ -1313,25 +1383,39 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             return true;
         }
 
-        // 浮层展开时：分类行左右切分类并立即定位当前；卡片行上下移动
+        // 浮层展开时：默认焦点在卡片行，左右在列表里滑；按「上」进入分类浏览
         if (sheetVisible) {
-            if (sTabs.hasFocus()) {
+            if (tabMode) {
                 if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
-                    selectTab((sTab + 2) % 3, true);
+                    selectTab((sTab + 2) % 3, false);
                     return true;
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    selectTab((sTab + 1) % 3, true);
+                    selectTab((sTab + 1) % 3, false);
                     return true;
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_DOWN
                         || code == KeyEvent.KEYCODE_DPAD_CENTER
                         || code == KeyEvent.KEYCODE_ENTER) {
-                    focusTabCard(sTab);
+                    selectTab(sTab, true);
                     return true;
                 }
-            } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
-                sTabViews[sTab].requestFocus();
+                if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                    return true;
+                }
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                tabMode = true;
+                sTabs.requestFocus();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                moveCard(-1);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                moveCard(1);
                 return true;
             }
             return super.onKeyDown(code, ev);

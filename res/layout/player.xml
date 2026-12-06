@@ -212,6 +212,8 @@
             android:id="@+id/s_tabs"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
             android:layout_marginTop="12dp"
             android:orientation="horizontal"
             android:paddingLeft="30dp"
@@ -293,7 +295,7 @@
             android:layout_height="30dp"
             android:gravity="center_vertical"
             android:paddingLeft="36dp"
-            android:text="左右选择 · 上下切换单/行 · OK 执行 · 返回关闭"
+            android:text="左右选择 · 上：分类 / 下：回到列表 · OK 执行 · 返回关闭"
             android:textColor="@color/dim"
             android:textSize="12sp" />
     </LinearLayout>
