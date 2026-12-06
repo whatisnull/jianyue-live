@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.wang.tv.live"
-    android:versionCode="49"
-    android:versionName="3.39">
+    android:versionCode="60"
+    android:versionName="3.50">
 
     <!-- minSdk 锁 18（4.3 真机）；targetSdk 提到 24，才能穿过 Android 15/16/17 的安装门槛 -->
     <uses-sdk android:minSdkVersion="18" android:targetSdkVersion="24" />

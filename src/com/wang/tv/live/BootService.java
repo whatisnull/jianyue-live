@@ -47,6 +47,7 @@ public class BootService extends Service {
                 return;
             }
             boolean net = hasNet();
+            applyVolume();
             Log.i("JianYue", "boot attempt=" + (attempt + 1) + " net=" + net);
             if (net) {
                 launch();
@@ -63,6 +64,32 @@ public class BootService extends Service {
             }
         }
     };
+
+    /**
+     * 这台乐视固件每次开机都把音量拉回 79，不读关机前的值。
+     * 这里在开机后多次校正到用户上次用遥控器调好的档位（默认 19）。
+     */
+    private void applyVolume() {
+        try {
+            android.media.AudioManager am =
+                    (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            int want = getSharedPreferences("tv_live_vol", MODE_PRIVATE).getInt("want", 19);
+            if (want < 0) {
+                want = 0;
+            }
+            if (want > max) {
+                want = max;
+            }
+            int cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+            if (cur != want) {
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, want, 0);
+                Log.i("JianYue", "boot volume " + cur + " -> " + want);
+            }
+        } catch (Throwable t) {
+            Log.i("JianYue", "boot volume fail: " + t);
+        }
+    }
 
     private boolean hasNet() {
         try {

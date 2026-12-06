@@ -25,6 +25,7 @@ import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.GridView;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
@@ -81,6 +82,17 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private final ArrayList<Integer> headerPos = new ArrayList<Integer>();
     private boolean panelVisible = false;
 
+    /* 底部浮层：节目单 / 信号源 / 收藏 */
+    private LinearLayout sheet, sTabs, sCards;
+    private HorizontalScrollView sScroll;
+    private TextView sName, sMeta;
+    private final TextView[] sTabViews = new TextView[2];
+    private int sTab = 0;
+    private int sCurCard = -1;
+    private boolean sheetVisible = false;
+    private long okDownAt = 0L;
+    private long sheetOpenedAt = 0L;
+
     private static final class Header {
         final String text;
 
@@ -94,6 +106,52 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
         Notice(String t) {
             text = t;
+        }
+    }
+
+    private static final class SHead {
+        final String text;
+
+        SHead(String t) {
+            text = t;
+        }
+    }
+
+    private static final class SProg {
+        final String title;
+        final String sub;
+        final String tag;
+        final boolean live;
+
+        SProg(String t, String s, String tag, boolean live) {
+            this.title = t;
+            this.sub = s;
+            this.tag = tag;
+            this.live = live;
+        }
+    }
+
+    private static final class SSrc {
+        final int index;
+        final String title;
+        final String sub;
+        final boolean current;
+
+        SSrc(int i, String t, String s, boolean cur) {
+            index = i;
+            title = t;
+            sub = s;
+            current = cur;
+        }
+    }
+
+    private static final class SAct {
+        final String title;
+        final String sub;
+
+        SAct(String t, String s) {
+            title = t;
+            sub = s;
         }
     }
 
@@ -133,6 +191,43 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         pList = (ListView) findViewById(R.id.p_list);
         pNow = (TextView) findViewById(R.id.p_now);
         pHint = (TextView) findViewById(R.id.p_hint);
+        sheet = (LinearLayout) findViewById(R.id.sheet);
+        sTabs = (LinearLayout) findViewById(R.id.s_tabs);
+        sCards = (LinearLayout) findViewById(R.id.s_cards);
+        sScroll = (HorizontalScrollView) findViewById(R.id.s_scroll);
+        sName = (TextView) findViewById(R.id.s_name);
+        sMeta = (TextView) findViewById(R.id.s_meta);
+        sTabViews[0] = (TextView) findViewById(R.id.s_tab0);
+        sTabViews[1] = (TextView) findViewById(R.id.s_tab1);
+        for (int i = 0; i < 2; i++) {
+            final int k = i;
+            sTabViews[i].setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                public void onFocusChange(View v, boolean has) {
+                    if (has && sTab != k) {
+                        selectTab(k, false);
+                    }
+                }
+            });
+            sTabViews[i].setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    selectTab(k, true);
+                }
+            });
+        }
+        Epg.addHook(new Runnable() {
+            public void run() {
+                if (!sheetVisible) {
+                    return;
+                }
+                Log.i("JianYue", "epg ready, rebuild sheet");
+                buildCards();
+                sCards.post(new Runnable() {
+                    public void run() {
+                        focusFirstCard();
+                    }
+                });
+            }
+        });
         secAdapter = new SectionAdapter();
         pList.setAdapter(secAdapter);
         pList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
@@ -649,6 +744,19 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private boolean exitArmed = false;
 
+    /** 遥控器调音量后记下当前档位，供下次开机还原 */
+    private void saveVolume() {
+        try {
+            android.media.AudioManager am =
+                    (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            int cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+            getSharedPreferences("tv_live_vol", MODE_PRIVATE).edit()
+                    .putInt("want", cur).commit();
+            android.util.Log.i("JianYue", "volume saved " + cur);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void switchSource() {
         if (list.isEmpty()) {
             return;
@@ -678,12 +786,313 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         showInfo();
     }
 
+    /* ---------------- 播放信息浮层 ---------------- */
+
+    private void showSheet() {
+        if (list.isEmpty()) {
+            return;
+        }
+        reloadFav();
+        sTab = 0;
+        Channel c = list.get(idx);
+        int n = c.sourceCount();
+        sName.setText(c.name);
+        sMeta.setText(n > 1 ? c.group + " · 源 " + (srcIdx + 1) + "/" + n : c.group);
+
+        sheetVisible = true;
+        sheetOpenedAt = android.os.SystemClock.uptimeMillis();
+        infoBar.setVisibility(View.GONE);
+        h.removeCallbacks(hideInfo);
+        sheet.setTranslationY(0f);
+        sheet.setVisibility(View.VISIBLE);
+
+        updateTabs();
+        buildCards();
+
+        // 4.3 上 translate 属性动画不可靠（会把面板停在屏幕外），改用透明度动画
+        sheet.clearAnimation();
+        android.view.animation.AlphaAnimation ain =
+                new android.view.animation.AlphaAnimation(0f, 1f);
+        ain.setDuration(160);
+        sheet.startAnimation(ain);
+
+        sCards.post(new Runnable() {
+            public void run() {
+                focusFirstCard();
+                Log.i("JianYue", "sheet tab=" + sTab + " cards=" + sCards.getChildCount()
+                        + " h=" + sheet.getHeight() + " vis=" + sheet.getVisibility());
+            }
+        });
+    }
+
+    private void hideSheet() {
+        if (!sheetVisible) {
+            return;
+        }
+        Log.i("JianYue", "hide sheet from " + android.util.Log.getStackTraceString(new Throwable())
+                .split("\n")[1].trim());
+        sheetVisible = false;
+        sCards.clearFocus();
+        sTabs.clearFocus();
+        sheet.clearAnimation();
+        android.view.animation.AlphaAnimation aout =
+                new android.view.animation.AlphaAnimation(1f, 0f);
+        aout.setDuration(120);
+        aout.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+            public void onAnimationStart(android.view.animation.Animation a) { }
+            public void onAnimationRepeat(android.view.animation.Animation a) { }
+            public void onAnimationEnd(android.view.animation.Animation a) {
+                if (!sheetVisible) {
+                    sheet.setVisibility(View.GONE);
+                }
+                sheet.setTranslationY(0f);
+            }
+        });
+        sheet.startAnimation(aout);
+        showInfo();
+    }
+
+    /* ---------------- 浮层：顶部分类 + 横向卡片 ---------------- */
+
+    private void updateTabs() {
+        for (int i = 0; i < 2; i++) {
+            sTabViews[i].setSelected(i == sTab);
+        }
+    }
+
+    private void selectTab(int t, boolean focusCard) {
+        if (t < 0 || t > 1) {
+            return;
+        }
+        sTab = t;
+        updateTabs();
+        buildCards();
+        if (focusCard) {
+            sCards.post(new Runnable() {
+                public void run() {
+                    focusFirstCard();
+                }
+            });
+        }
+        Log.i("JianYue", "sheet tab -> " + t + " cards=" + sCards.getChildCount());
+    }
+
+    private void focusFirstCard() {
+        if (sCards.getChildCount() == 0) {
+            return;
+        }
+        int k = sCurCard >= 0 && sCurCard < sCards.getChildCount() ? sCurCard : 0;
+        sCards.getChildAt(k).requestFocus();
+    }
+
+    private void buildCards() {
+        sCards.removeAllViews();
+        sCurCard = -1;
+        if (list.isEmpty()) {
+            return;
+        }
+        Channel c = list.get(idx);
+
+        if (sTab == 0) {
+            // 节目单：当天全部节目，正在播高亮，已播的压暗
+            long now = System.currentTimeMillis();
+            ArrayList<Epg.Prog> day = Epg.day(c);
+            if (day == null || day.isEmpty()) {
+                addCard("暂无节目单", Epg.hasData() ? "该频道今天没有节目数据" : "节目单正在加载…",
+                        null, false, false, null);
+            } else {
+                for (int i = 0; i < day.size(); i++) {
+                    Epg.Prog pr = day.get(i);
+                    boolean live = pr.start <= now && pr.stop > now;
+                    boolean past = pr.stop <= now;
+                    String span = fmt.format(new Date(pr.start)) + "-" + fmt.format(new Date(pr.stop));
+                    addCard(pr.title, span, live ? "正在播" : (past ? "已播" : null),
+                            live, past, null);
+                    if (live) {
+                        sCurCard = sCards.getChildCount() - 1;
+                    }
+                }
+            }
+        } else {
+            int n = c.sourceCount();
+            for (int i = 0; i < n; i++) {
+                String host = hostOf(c.urlAt(i));
+                addCard("源 " + (i + 1), host, i == srcIdx ? "当前" : null, i == srcIdx, false,
+                        new SSrc(i, "源 " + (i + 1), host, i == srcIdx));
+            }
+            addCard("全部频道", "按分类浏览，共 " + playlist.all().size() + " 台", null, false,
+                    false, new SAct("全部频道", ""));
+        }
+    }
+
+    private void addCard(String title, String sub, String tag, boolean accent, boolean dim,
+                         final Object payload) {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(dp(12), dp(8), dp(12), dp(8));
+        v.setBackgroundResource(R.drawable.sheet_card_sel);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(186), dp(74));
+        lp.rightMargin = dp(10);
+        v.setLayoutParams(lp);
+        v.setFocusable(true);
+        v.setFocusableInTouchMode(true);
+
+        if (tag != null) {
+            TextView tg = new TextView(this);
+            tg.setText(tag);
+            tg.setTextColor(getResources().getColor(R.color.accent));
+            tg.setTextSize(9);
+            tg.setSingleLine(true);
+            v.addView(tg);
+        }
+
+        TextView t1 = new TextView(this);
+        t1.setText(title);
+        t1.setTextColor(getResources().getColor(accent ? R.color.accent
+                : (dim ? R.color.dim : R.color.text)));
+        t1.setTextSize(14);
+        t1.setTypeface(null, android.graphics.Typeface.BOLD);
+        t1.setMaxLines(1);
+        t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t1.setPadding(0, tag != null ? dp(3) : 0, 0, 0);
+        v.addView(t1);
+
+        v.addView(new View(this), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView t2 = new TextView(this);
+        t2.setText(sub);
+        t2.setTextColor(getResources().getColor(R.color.dim));
+        t2.setTextSize(10);
+        t2.setMaxLines(1);
+        t2.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.addView(t2);
+
+        v.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                onCardClick(payload);
+            }
+        });
+        v.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            public void onFocusChange(View x, boolean has) {
+                if (has) {
+                    scrollCardIntoView(x);
+                }
+            }
+        });
+        sCards.addView(v);
+    }
+
+    private void scrollCardIntoView(View v) {
+        int dst = v.getLeft() - dp(20);
+        if (dst < 0) {
+            dst = 0;
+        }
+        sScroll.smoothScrollTo(dst, 0);
+    }
+
+    private void onCardClick(Object o) {
+        if (o == null) {
+            return;
+        }
+        if (android.os.SystemClock.uptimeMillis() - sheetOpenedAt < 250) {
+            Log.i("JianYue", "card click ignored (too soon)");
+            return;
+        }
+        if (o instanceof SSrc) {
+            SSrc r = (SSrc) o;
+            if (r.index == srcIdx) {
+                showToast("正在使用源 " + (r.index + 1));
+                return;
+            }
+            srcIdx = r.index;
+            int n = list.get(idx).sourceCount();
+            showToast("已切换到源 " + (srcIdx + 1) + "/" + n);
+            hideSheet();
+            play(idx, false);
+            return;
+        }
+        if (o instanceof Channel) {
+            Channel c = (Channel) o;
+            hideSheet();
+            playChannel(c);
+            return;
+        }
+        if (o instanceof SAct) {
+            if ("全部频道".equals(((SAct) o).title)) {
+                hideSheet();
+                showPanel();
+            }
+        }
+    }
+
+    private static String hostOf(String u) {
+        try {
+            int a = u.indexOf("://");
+            String t = a >= 0 ? u.substring(a + 3) : u;
+            int b = t.indexOf('/');
+            if (b >= 0) {
+                t = t.substring(0, b);
+            }
+            int at = t.indexOf('@');
+            if (at >= 0) {
+                t = t.substring(at + 1);
+            }
+            return t.length() > 40 ? t.substring(0, 40) : t;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     /* ---------------- 按键 ---------------- */
 
     /** 播放页收藏：菜单键或数字 0。放在 dispatchKeyEvent 里，避免被窗口层拦掉。 */
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         int code = ev.getKeyCode();
+
+        if (sheetVisible && sheet.getVisibility() != View.VISIBLE) {
+            Log.i("JianYue", "sheet state reset (ghost)");
+            sheetVisible = false;
+            sCards.clearFocus();
+            sTabs.clearFocus();
+            sheet.setTranslationY(0f);
+        }
+
+        // OK 键统一在这里处理：按下只记时间，抬起才判定
+        // —— 避免遥控器连发重复事件把「开浮层」当成「点浮层里的行」
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+            if (sheetVisible || panelVisible) {
+                return super.dispatchKeyEvent(ev);
+            }
+            if (ev.getAction() == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0) {
+                    okDownAt = android.os.SystemClock.uptimeMillis();
+                }
+                return true;
+            }
+            if (ev.getAction() == KeyEvent.ACTION_UP) {
+                long held = android.os.SystemClock.uptimeMillis() - okDownAt;
+                Log.i("JianYue", "ok up held=" + held + "ms");
+                if (held >= 700) {
+                    switchSource();
+                } else {
+                    showSheet();
+                }
+                return true;
+            }
+        }
+
+        if (ev.getAction() == KeyEvent.ACTION_UP
+                && (code == KeyEvent.KEYCODE_VOLUME_UP
+                || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                || code == KeyEvent.KEYCODE_VOLUME_MUTE)) {
+            h.postDelayed(new Runnable() {
+                public void run() {
+                    saveVolume();
+                }
+            }, 400);
+        }
         if ((code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_0)
                 && ev.getAction() == KeyEvent.ACTION_UP) {
             toggleFavCurrent();
@@ -726,6 +1135,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     public boolean onKeyDown(int code, KeyEvent ev) {
         if (code == KeyEvent.KEYCODE_BACK) {
+            if (sheetVisible) {
+                hideSheet();
+                return true;
+            }
             if (panelVisible) {
                 hidePanel();
                 return true;
@@ -741,6 +1154,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             return true;
         }
 
+        // 浮层展开时：左右移动焦点（分类行上左右即切分类），避免误切台
+        if (sheetVisible) {
+            return super.onKeyDown(code, ev);
+        }
+
         // 面板展开时：上下/OK 交给列表自己处理，左右用来跳分类
         if (panelVisible) {
             if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -750,15 +1168,6 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             return super.onKeyDown(code, ev);
         }
 
-        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
-            if (ev.getRepeatCount() >= 1) {
-                // 长按：换下一个源（单源时就等于重连）
-                switchSource();
-                return true;
-            }
-            showPanel();
-            return true;
-        }
         if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
             play(code == KeyEvent.KEYCODE_DPAD_UP ? idx - 1 : idx + 1, true);
             return true;

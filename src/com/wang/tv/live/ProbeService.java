@@ -23,6 +23,9 @@ public class ProbeService extends Service {
     private static final long INTERVAL = 3600000L;
     private static final String UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+    /** 部分卫视源只在手机 UA 下放行，复核用 */
+    private static final String UA_PHONE =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1";
 
     private final Handler h = new Handler();
     private Thread worker;
@@ -77,6 +80,7 @@ public class ProbeService extends Service {
                             Dead.verify(ProbeService.this, c.name);
                         } else {
                             Dead.mark(ProbeService.this, c.name, true);
+                            Log.i("JianYue", "probe dead: " + c.name + " (" + c.sourceCount() + " src)");
                         }
                         nDone++;
                         if (nDone % 3 == 0) {
@@ -119,14 +123,18 @@ public class ProbeService extends Service {
 
     private boolean probe(Channel c) {
         for (int i = 0; i < c.sourceCount(); i++) {
-            if (probeOne(c.urlAt(i))) {
+            // 先用桌面 UA，不通再用 iPhone UA 复核一次，避免把只在手机 UA 下能播的源误判为死
+            if (probeOne(c.urlAt(i), UA)) {
+                return true;
+            }
+            if (probeOne(c.urlAt(i), UA_PHONE)) {
                 return true;
             }
         }
         return false;
     }
 
-    private boolean probeOne(String src) {
+    private boolean probeOne(String src, String ua) {
         HttpURLConnection conn = null;
         try {
             String u = NetUtil.resolve(src);
@@ -136,7 +144,7 @@ public class ProbeService extends Service {
             conn = (HttpURLConnection) new URL(u).openConnection();
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(8000);
-            conn.setRequestProperty("User-Agent", UA);
+            conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", "*/*");
             int code = conn.getResponseCode();
             if (code != 200) {
