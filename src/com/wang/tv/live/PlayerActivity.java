@@ -818,10 +818,12 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         sheet.setVisibility(View.VISIBLE);
 
         updateTabs();
-        tabMode = false;
+        // 打开即：焦点在分类行（左右直接换分类），下面的列表先定位到当前内容
+        tabMode = true;
         buildCards();
-        // 打开即把焦点放到当前内容上；分类行先锁掉，第一下左右就是在列表里滑
-        focusTabCard();
+        updateTabs();
+        sTabs.requestFocus();
+        scrollToCurrent();
 
         // 4.3 上 translate 属性动画不可靠（会把面板停在屏幕外），改用透明度动画
         sheet.clearAnimation();
@@ -832,9 +834,13 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
         sCards.post(new Runnable() {
             public void run() {
-                focusFirstCard();
+                if (tabMode) {
+                    sTabs.requestFocus();
+                    scrollToCurrent();
+                }
                 Log.i("JianYue", "sheet tab=" + sTab + " cards=" + sCards.getChildCount()
-                        + " h=" + sheet.getHeight() + " vis=" + sheet.getVisibility());
+                        + " tabMode=" + tabMode + " h=" + sheet.getHeight()
+                        + " vis=" + sheet.getVisibility());
             }
         });
     }
@@ -871,6 +877,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private void updateTabs() {
         for (int i = 0; i < 3; i++) {
             sTabViews[i].setSelected(i == sTab);
+            // 焦点在分类行时，当前标签加一圈更亮的边框，明确“左右是在切分类”
+            sTabViews[i].setActivated(tabMode && i == sTab);
         }
     }
 
@@ -884,6 +892,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         buildCards();
         if (enterCards) {
             tabMode = false;
+            updateTabs();
             sCards.post(new Runnable() {
                 public void run() {
                     focusTabCard();
@@ -892,15 +901,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         } else {
             // 仍在分类行上：重建后把焦点锚回分类行，并先把列表滚到“当前内容”给用户看
             sTabs.requestFocus();
-            final View target = sCards.getChildAt(currentCardIndex());
-            sScroll.post(new Runnable() {
-                public void run() {
-                    if (target != null && target.getLeft() > 0) {
-                        scrollCardIntoView(target);
-                    }
-                    sTabs.requestFocus();
-                }
-            });
+            scrollToCurrent();
         }
         Log.i("JianYue", "sheet tab -> " + t + " cards=" + sCards.getChildCount()
                 + " tabMode=" + tabMode);
@@ -947,6 +948,18 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     /** 定位到当前：节目单→正在播那档，视频源→正在使用的源，全部频道→正在播的台 */
+    /** 把列表滚到当前内容（不抢焦点，供分类行浏览时预览） */
+    private void scrollToCurrent() {
+        final View target = sCards.getChildAt(currentCardIndex());
+        sScroll.post(new Runnable() {
+            public void run() {
+                if (target != null) {
+                    scrollCardIntoView(target);
+                }
+            }
+        });
+    }
+
     /** 当前分类下“正在播/正在用”的那张卡片序号 */
     private int currentCardIndex() {
         int total = sCards.getChildCount();
@@ -965,6 +978,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private void focusTabCard() {
         tabMode = false;
+        updateTabs();
         setTabFocusable(false);
         int tab = sTab;
         int total = sCards.getChildCount();
@@ -1407,6 +1421,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             }
             if (code == KeyEvent.KEYCODE_DPAD_UP) {
                 tabMode = true;
+                updateTabs();
                 sTabs.requestFocus();
                 return true;
             }

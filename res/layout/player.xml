@@ -295,7 +295,7 @@
             android:layout_height="30dp"
             android:gravity="center_vertical"
             android:paddingLeft="36dp"
-            android:text="左右选择 · 上：分类 / 下：回到列表 · OK 执行 · 返回关闭"
+            android:text="左右切换分类 · 下：进入列表 · OK 执行 · 返回关闭"
             android:textColor="@color/dim"
             android:textSize="12sp" />
     </LinearLayout>
